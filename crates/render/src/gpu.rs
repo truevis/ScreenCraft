@@ -360,10 +360,6 @@ impl Compositor {
         }
     }
 
-    pub fn has_slot(&self, slot: Slot) -> bool {
-        self.slots[slot as usize].is_some()
-    }
-
     fn ensure_target(device: &wgpu::Device, t: &mut Option<Target>, w: u32, h: u32, format: wgpu::TextureFormat, label: &str) -> bool {
         if matches!(t, Some(x) if x.w == w && x.h == h) {
             return false;

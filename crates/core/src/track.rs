@@ -416,21 +416,6 @@ pub fn compute_track(p: &Project, input: &InputLog, fps: f64) -> RenderTrack {
     tr
 }
 
-#[allow(dead_code)]
-/// Optional "loop cursor position": near the end the cursor eases back to
-/// where it started so the video loops cleanly.
-fn loop_position(p: &Project, input: &InputLog, t_src: f64, raw: (f64, f64)) -> (f64, f64) {
-    let Some(before) = p.config.cursor.loop_position_before_end_ms else { return raw };
-    let end = p.media.duration_ms;
-    if before <= 0.0 || t_src < end - before {
-        return raw;
-    }
-    let Some((sx, sy, _)) = input.cursor_at(0.0) else { return raw };
-    let f = ((t_src - (end - before)) / before).clamp(0.0, 1.0);
-    let f = f * f * (3.0 - 2.0 * f);
-    (raw.0 + (sx - raw.0) * f, raw.1 + (sy - raw.1) * f)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -98,35 +98,6 @@ impl EditorState {
         Some(flags)
     }
 
-    #[allow(dead_code)]
-    fn speech_flags_old(&self) -> Option<Vec<bool>> {
-        let track = self.project.media.mic_track?;
-        let path = self.package.screen_path(&self.project);
-        let peaks = super::waveform_peaks(&path, track as usize).ok()?;
-        // 20 ms packets; judge against the room's noise floor (20th percentile)
-        let mut sorted = peaks.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let floor = sorted.get(sorted.len() / 5).copied().unwrap_or(0.0);
-        let thr = (floor * 3.0).max(0.04);
-        let n = (peaks.len() / 5) + 1;
-        let mut flags = vec![false; n];
-        for (i, p) in peaks.iter().enumerate() {
-            if *p > thr {
-                flags[i / 5] = true;
-            }
-        }
-        // hold 300 ms after speech
-        let mut out = flags.clone();
-        for i in 0..n {
-            if flags[i] {
-                for o in out.iter_mut().skip(i).take(4) {
-                    *o = true;
-                }
-            }
-        }
-        Some(out)
-    }
-
     pub fn ease_all(&mut self, ramp_ms: f64) -> usize {
         let mut ids: Vec<String> = (0..64).map(|_| self.new_id("ramp")).collect();
         let mut made = 0;

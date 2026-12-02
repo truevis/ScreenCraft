@@ -1,6 +1,6 @@
 //! The 0.3 line icons (24x24, 1.8 stroke, round caps), drawn from the same SVG paths.
 
-use eframe::egui::{self, Color32, Rect, Vec2};
+use eframe::egui::{self, Color32, Rect};
 
 /// Inner markup of each icon, as in the original UI.
 pub fn markup(name: &str) -> &'static str {
@@ -79,8 +79,4 @@ pub fn paint(ui: &egui::Ui, name: &str, rect: Rect, color: Color32) {
     let uri = format!("bytes://icon-{name}-{}.svg", col.trim_start_matches('#'));
     let img = egui::Image::from_bytes(uri, svg.into_bytes()).fit_to_exact_size(rect.size()).tint(Color32::from_white_alpha(color.a()));
     img.paint_at(ui, rect);
-}
-
-pub fn paint_sized(ui: &egui::Ui, name: &str, center: egui::Pos2, size: f32, color: Color32) {
-    paint(ui, name, Rect::from_center_size(center, Vec2::splat(size)), color);
 }

@@ -437,7 +437,6 @@ pub struct CursorConfig {
     pub style: String,
     pub always_use_pointer: bool,
     pub hide_not_moving_after_ms: Option<f64>,
-    pub loop_position_before_end_ms: Option<f64>,
     pub click_effect: ClickEffect,
     pub click_effect_color: String,
     pub click_sound: Option<String>,
@@ -460,7 +459,6 @@ impl Default for CursorConfig {
             style: "macos".into(),
             always_use_pointer: false,
             hide_not_moving_after_ms: None,
-            loop_position_before_end_ms: None,
             // a soft ripple shows the viewer where each click lands
             click_effect: ClickEffect::Ripple,
             click_effect_color: "#ffffff".into(),

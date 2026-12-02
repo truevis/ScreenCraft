@@ -1,12 +1,5 @@
 //! Mixing helpers for export and preview: sum tracks with gain and keep samples in range.
 
-/// Add `src` into `dst` with `gain`, sample by sample. Extra source samples are ignored.
-pub fn mix_into(dst: &mut [f32], src: &[f32], gain: f32) {
-    for (d, s) in dst.iter_mut().zip(src) {
-        *d += s * gain;
-    }
-}
-
 /// Soft-limit to [-1, 1] so a hot mix never wraps or hard-clips harshly.
 pub fn limit(buf: &mut [f32]) {
     for s in buf {

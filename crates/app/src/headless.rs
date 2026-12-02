@@ -2,7 +2,7 @@
 //! RGBA. Used for automated screenshots and UI regression checks; it needs only a GPU.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
-use eframe::egui_wgpu::{self, RenderState, RendererOptions, ScreenDescriptor, WgpuConfiguration};
+use eframe::egui_wgpu::{RenderState, RendererOptions, ScreenDescriptor, WgpuConfiguration};
 
 pub struct Headless {
     pub ctx: egui::Context,
@@ -168,6 +168,3 @@ fn pollster_block_on<F: std::future::Future>(f: F) -> F::Output {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: egui_wgpu::Renderer) {}

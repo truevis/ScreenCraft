@@ -309,10 +309,6 @@ impl SpectralDenoiser {
         }
     }
 
-    pub fn set_strength(&mut self, strength: f32) {
-        self.strength = strength.clamp(0.0, 1.0);
-    }
-
     pub fn reset(&mut self) {
         self.hpf_l.reset();
         self.hpf_r.reset();

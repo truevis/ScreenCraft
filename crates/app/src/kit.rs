@@ -544,23 +544,6 @@ pub fn icon_btn_sized(ui: &mut Ui, name: &str, tip: &str, box_px: f32, icon_px: 
     }
 }
 
-/// `.add-tile`: icon over a label, in a bordered tile.
-pub fn add_tile(ui: &mut Ui, icon: Option<&str>, label: &str, w: f32) -> Response {
-    let h = if icon.is_some() { 62.0 } else { 34.0 };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hov = resp.hovered();
-    ui.painter().rect_filled(rect, CornerRadius::same(8), if hov { RAISE } else { PANEL_2 });
-    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, if hov { ACCENT_2 } else { LINE_2 }), StrokeKind::Inside);
-    let fg = if hov { Color32::WHITE } else { Color32::from_rgb(0xcd, 0xd6, 0xe8) };
-    if let Some(i) = icon {
-        icons::paint(ui, i, Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 20.0), Vec2::splat(20.0)), fg);
-        ui.painter().text(Pos2::new(rect.center().x, rect.max.y - 14.0), Align2::CENTER_CENTER, label, font(11.0), fg);
-    } else {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font(11.0), fg);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// A grid of `n` equal columns, `gap` apart, calling `item(ui, index, width)` per cell.
 pub fn grid(ui: &mut Ui, n: usize, count: usize, gap: f32, row_h: f32, mut item: impl FnMut(&mut Ui, usize, Rect)) {
     let w = ui.available_width();

@@ -1,7 +1,6 @@
 //! Pick an image and save a downscaled PNG inside the `.screencraft` package folder (keeping
 //! `project.json` and the undo stack tiny).
 
-use base64::Engine;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
@@ -35,12 +34,4 @@ pub fn pick_and_save_image_with_size(package_dir: &Path, prefix: &str, max_width
 
 pub fn pick_and_save_image(package_dir: &Path, prefix: &str, max_width: u32) -> Result<Option<String>, String> {
     pick_and_save_image_with_size(package_dir, prefix, max_width).map(|opt| opt.map(|(name, _, _)| name))
-}
-
-/// Decode a `data:image/...;base64,` URL to RGBA pixels.
-pub fn decode_data_url(url: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let b64 = url.split_once("base64,")?.1;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    Some((img.width(), img.height(), img.into_raw()))
 }

@@ -64,10 +64,6 @@ pub fn to_hex(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
-pub fn to_hex_alpha(c: Color32) -> String {
-    format!("#{:02x}{:02x}{:02x}{:02x}", c.r(), c.g(), c.b(), c.a())
-}
-
 fn load_ui_font() -> Option<Vec<u8>> {
     let candidates: &[&str] = if cfg!(target_os = "macos") {
         // `ui-rounded`: the same face the web UI asked for.

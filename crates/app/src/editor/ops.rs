@@ -2,7 +2,6 @@
 //! the add / split / duplicate / delete helpers of timeline.js). Pure functions over `Project`.
 
 use screencraft_core::project::*;
-use screencraft_core::timeline::slice_output_starts;
 
 pub fn slice_len(s: &Slice) -> f64 {
     (s.source_end_ms - s.source_start_ms).max(0.0) / s.time_scale.max(1e-3)
@@ -335,10 +334,6 @@ pub fn freeze_at(slices: &mut Vec<Slice>, t_out: f64, hold_ms: f64, new_id: &mut
     slices.insert(idx + 1, frozen);
     slices.insert(idx + 2, right);
     Some(fid)
-}
-
-pub fn output_starts(slices: &[Slice]) -> Vec<f64> {
-    slice_output_starts(slices)
 }
 
 #[cfg(test)]
