@@ -143,7 +143,7 @@ The recorder bar:
   snapping** (`Alt` to bypass) with visual snap guides. Edits ripple: zooms, captions and notes
   follow the footage, and music after a trimmed or deleted clip moves with it. Zooms are generated
   automatically the first time a recording opens.
-- **Full-screen preview** (`F11`, or the button beside the preview quality; `Esc` leaves).
+- **Full-screen preview** (`F11`, or the button beside the preview quality; `Esc` leaves): renders at full resolution with a positional scrubber, mute button, and volume control.
 - **Zoom and pan:** automatic regions from clicks and typing, or your own; follow the cursor or hold a point.
 - **Cursor and motion:** size, four styles, smoothing, click effects, highlight, camera smoothness.
 - **Appearance:** twelve procedural wallpapers (still or drifting / bokeh / waves / dust), gradient,

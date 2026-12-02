@@ -250,6 +250,9 @@ pub struct EditorState {
     pub discard_request: bool,
     /// The preview fills the whole screen (F11 / the full-screen button; Esc leaves).
     pub full_preview: bool,
+    pub preview_volume: f32,
+    pub preview_muted: bool,
+    scrub_was_playing: bool,
     /// Waveform peaks (0..1, 3000 bins) of music files, filled in by a worker.
     pub music_peaks: HashMap<String, Arc<Vec<f32>>>,
     peaks_pending: std::collections::HashSet<String>,
@@ -379,6 +382,9 @@ impl EditorState {
             footage_request: None,
             discard_request: false,
             full_preview: false,
+            preview_volume: 1.0,
+            preview_muted: false,
+            scrub_was_playing: false,
             music_peaks: HashMap::new(),
             peaks_pending: Default::default(),
             peaks_tx: ptx,
@@ -584,6 +590,12 @@ impl EditorState {
         }
     }
 
+    fn sync_audio_gain(&self) {
+        if let Some(a) = self.audio.as_ref() {
+            a.set_gain(if self.preview_muted { 0.0 } else { self.preview_volume });
+        }
+    }
+
     pub fn play(&mut self) {
         if self.play_duration_ms() <= 0.0 {
             return;
@@ -596,6 +608,7 @@ impl EditorState {
         if self.audio.is_none() {
             self.audio = AudioPlayback::new();
         }
+        self.sync_audio_gain();
         self.restart_audio();
     }
 
@@ -1585,14 +1598,20 @@ impl EditorState {
             ui.ctx().request_repaint_after(Duration::from_millis(8));
         }
 
-        let (w, h) = output_size(&self.project, self.preview_res);
+        let effective_res = if self.full_preview {
+            let src_short = self.project.media.width.min(self.project.media.height);
+            src_short.clamp(1080, 2160).max(self.preview_res)
+        } else {
+            self.preview_res
+        };
+        let (w, h) = output_size(&self.project, effective_res);
         let aspect = w as f32 / h as f32;
         let mut size = Vec2::new(rect.width(), rect.width() / aspect);
         if size.y > rect.height() {
             size = Vec2::new(rect.height() * aspect, rect.height());
         }
         let shown = Rect::from_center_size(rect.center(), size);
-        let render_key = (self.project_rev, i, self.upload_gen, self.preview_res, self.preview_override_src.map(|v| v.round() as i64));
+        let render_key = (self.project_rev, i, self.upload_gen, effective_res, self.preview_override_src.map(|v| v.round() as i64));
         let hit = self.tex.is_some() && self.cached_preview.as_ref().is_some_and(|c| c.key == render_key && c.out == (w, h));
         let (scene_screen, bounds, cam_rect) = if hit {
             let c = self.cached_preview.as_ref().unwrap();
@@ -1663,8 +1682,11 @@ impl EditorState {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ui, |ui| {
                 let r = ui.max_rect();
                 let tr_h = 46.0;
-                self.show_preview(ui, Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - tr_h - 16.0)));
-                self.transport(ui, Rect::from_min_max(Pos2::new(r.min.x + 16.0, r.max.y - tr_h - 8.0), Pos2::new(r.max.x - 16.0, r.max.y - 8.0)));
+                let scrub_h = 24.0;
+                let bottom_h = tr_h + scrub_h + 16.0;
+                self.show_preview(ui, Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - bottom_h)));
+                self.scrubber(ui, Rect::from_min_max(Pos2::new(r.min.x + 24.0, r.max.y - tr_h - scrub_h - 10.0), Pos2::new(r.max.x - 24.0, r.max.y - tr_h - 10.0)));
+                self.transport(ui, Rect::from_min_max(Pos2::new(r.min.x + 16.0, r.max.y - tr_h - 8.0), Pos2::new(r.max.x - 16.0, r.max.y - 8.0)), true);
                 let b = Rect::from_min_size(Pos2::new(r.max.x - 44.0, r.min.y + 12.0), Vec2::splat(32.0));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(b));
                 if kit::icon_btn_sized(&mut child, "close", "Leave full screen (Esc)", 32.0, 16.0, true).clicked() {
@@ -1945,13 +1967,50 @@ impl EditorState {
         let tr_h = 46.0;
         let canvas = Rect::from_min_max(Pos2::new(inner.min.x, inner.min.y + 40.0), Pos2::new(inner.max.x, inner.max.y - tr_h - 18.0));
         self.show_preview(ui, canvas);
-        self.transport(ui, Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - tr_h - 10.0), Pos2::new(inner.max.x, inner.max.y - 10.0)));
+        self.transport(ui, Rect::from_min_max(Pos2::new(inner.min.x, inner.max.y - tr_h - 10.0), Pos2::new(inner.max.x, inner.max.y - 10.0)), false);
     }
 
-    fn transport(&mut self, ui: &mut egui::Ui, area: Rect) {
+    fn scrubber(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let track_w = area.width().min(960.0);
+        let hit = Rect::from_center_size(area.center(), Vec2::new(track_w, 20.0));
+        let resp = ui.interact(hit, ui.id().with("full-scrubber"), Sense::click_and_drag());
+        let dur = self.duration_ms();
+        if resp.drag_started() && self.playing {
+            self.scrub_was_playing = true;
+            self.pause();
+        }
+        if (resp.dragged() || resp.clicked()) && dur > 0.0 {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let frac = ((pos.x - hit.min.x) / hit.width()).clamp(0.0, 1.0) as f64;
+                self.seek(frac * dur);
+            }
+        }
+        if resp.drag_stopped() && self.scrub_was_playing {
+            self.scrub_was_playing = false;
+            self.play();
+        }
+        let frac = if dur > 0.0 { (self.playhead_ms / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let active = resp.hovered() || resp.dragged();
+        let bar_h = if active { 6.0 } else { 4.0 };
+        let bar = Rect::from_center_size(hit.center(), Vec2::new(track_w, bar_h));
+        let r = CornerRadius::same(3);
+        ui.painter().rect_filled(bar, r, RAISE);
+        let fill_w = (bar.width() * frac).max(0.0);
+        if fill_w > 0.0 {
+            let fill = Rect::from_min_size(bar.min, Vec2::new(fill_w, bar_h));
+            ui.painter().rect_filled(fill, r, if active { ACCENT_2 } else { ACCENT });
+        }
+        let thumb_x = bar.min.x + bar.width() * frac;
+        ui.painter().circle_filled(Pos2::new(thumb_x, bar.center().y), if active { 7.0 } else { 5.5 }, Color32::WHITE);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    fn transport(&mut self, ui: &mut egui::Ui, area: Rect, full: bool) {
         let time_w = 62.0;
         let zoom_label_w = kit::text_width(ui, "Add Zoom", 13.0) + 11.0 * 2.0 + 18.0 + 6.0;
-        let content_w = 12.0 * 2.0 + time_w + 8.0 + 32.0 + 8.0 + 36.0 + 8.0 + 32.0 + 8.0 + time_w + 8.0 + 6.0 + zoom_label_w;
+        let vol_slider_w = 84.0;
+        let audio_w = if full { 10.0 + 32.0 + 6.0 + vol_slider_w } else { 0.0 };
+        let content_w = 12.0 * 2.0 + time_w + 8.0 + 32.0 + 8.0 + 36.0 + 8.0 + 32.0 + 8.0 + time_w + 8.0 + 6.0 + zoom_label_w + audio_w;
         let pill = Rect::from_center_size(area.center(), Vec2::new(content_w, 46.0));
         ui.painter().rect_filled(pill, CornerRadius::same(12), PANEL);
         ui.painter().rect_stroke(pill, CornerRadius::same(12), Stroke::new(1.0, LINE), StrokeKind::Inside);
@@ -2003,6 +2062,52 @@ impl EditorState {
         ui.painter().text(Pos2::new(zr.min.x + 11.0 + 24.0, zr.center().y), Align2::LEFT_CENTER, "Add Zoom", kit::font(13.0), fg);
         if resp.on_hover_text("Add a zoom on the mouse at the playhead (Z)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.add_zoom_at_playhead();
+        }
+        if full {
+            x += zoom_label_w + 10.0;
+            let muted = self.preview_muted || self.preview_volume <= 0.0;
+            let mute_r = Rect::from_min_size(Pos2::new(x, cy - 16.0), Vec2::splat(32.0));
+            let mute_resp = ui.interact(mute_r, ui.id().with(("tr", "mute")), Sense::click());
+            if mute_resp.hovered() {
+                ui.painter().rect_filled(mute_r, CornerRadius::same(7), RAISE);
+            }
+            let mute_icon = if muted { "audio-mute" } else { "audio" };
+            let mute_col = if mute_resp.hovered() { Color32::WHITE } else { ICON };
+            icons::paint(ui, mute_icon, Rect::from_center_size(mute_r.center(), Vec2::splat(18.0)), mute_col);
+            let mute_tip = if muted { "Unmute preview audio" } else { "Mute preview audio" };
+            if mute_resp.on_hover_text(mute_tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if muted {
+                    self.preview_muted = false;
+                    if self.preview_volume <= 0.0 {
+                        self.preview_volume = 1.0;
+                    }
+                } else {
+                    self.preview_muted = true;
+                }
+                self.sync_audio_gain();
+            }
+            x += 32.0 + 6.0;
+            let vol_hit = Rect::from_min_size(Pos2::new(x, cy - 12.0), Vec2::new(vol_slider_w, 24.0));
+            let vol_resp = ui.interact(vol_hit, ui.id().with(("tr", "vol")), Sense::click_and_drag());
+            if vol_resp.dragged() || vol_resp.clicked() {
+                if let Some(pos) = vol_resp.interact_pointer_pos() {
+                    let frac = ((pos.x - vol_hit.min.x) / vol_hit.width()).clamp(0.0, 1.0);
+                    self.preview_volume = frac;
+                    self.preview_muted = frac <= 0.0;
+                    self.sync_audio_gain();
+                }
+            }
+            let vol_val = if self.preview_muted { 0.0 } else { self.preview_volume };
+            let vol_bar = Rect::from_center_size(vol_hit.center(), Vec2::new(vol_slider_w, 4.0));
+            ui.painter().rect_filled(vol_bar, CornerRadius::same(2), RAISE);
+            let fill_w = vol_bar.width() * vol_val;
+            if fill_w > 0.0 {
+                ui.painter().rect_filled(Rect::from_min_size(vol_bar.min, Vec2::new(fill_w, 4.0)), CornerRadius::same(2), ACCENT);
+            }
+            let thumb_x = vol_bar.min.x + vol_bar.width() * vol_val;
+            let thumb_r = if vol_resp.hovered() || vol_resp.dragged() { 6.0 } else { 5.0 };
+            ui.painter().circle_filled(Pos2::new(thumb_x, vol_bar.center().y), thumb_r, Color32::WHITE);
+            vol_resp.on_hover_text(format!("Volume: {}%", (vol_val * 100.0).round() as u32)).on_hover_cursor(egui::CursorIcon::PointingHand);
         }
     }
 

@@ -32,6 +32,7 @@ pub fn markup(name: &str) -> &'static str {
         "camera" => r#"<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3z"/>"#,
         "zoom" => r#"<circle cx="11" cy="11" r="6"/><path d="M21 21l-5-5M11 8v6M8 11h6"/>"#,
         "audio" => r#"<path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16 9a4 4 0 010 6"/>"#,
+        "audio-mute" => r#"<path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16 9l5 6M21 9l-5 6"/>"#,
         "crop" => r#"<path d="M6 2v14a2 2 0 002 2h14M2 6h14a2 2 0 012 2v14"/>"#,
         "annotate" => r#"<path d="M5 6h14M12 6v13M9 19h6"/>"#,
         "captions" => r#"<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 12h3M12 12h5M7 15.5h6"/>"#,

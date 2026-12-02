@@ -4,7 +4,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use screencraft_engine::audio_mix::Soundtrack;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ struct Shared {
     generation: AtomicU64,
     /// Samples the device actually took from the buffer since `play` (silence from underruns is not counted).
     consumed: AtomicU64,
+    gain_bits: AtomicU32,
 }
 
 pub struct AudioPlayback {
@@ -29,17 +30,23 @@ impl AudioPlayback {
         let conf = device.default_output_config().ok()?;
         let rate = conf.sample_rate();
         let channels = conf.channels() as usize;
-        let shared = Arc::new(Shared { buf: Mutex::new(VecDeque::new()), generation: AtomicU64::new(0), consumed: AtomicU64::new(0) });
+        let shared = Arc::new(Shared {
+            buf: Mutex::new(VecDeque::new()),
+            generation: AtomicU64::new(0),
+            consumed: AtomicU64::new(0),
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
+        });
         let sc = conf.config();
         let sh = shared.clone();
         let fill = move |out: &mut [f32]| {
             let mut b = sh.buf.lock().unwrap();
+            let gain = f32::from_bits(sh.gain_bits.load(Ordering::Relaxed));
             let mut n = 0u64;
             for s in out.iter_mut() {
                 *s = match b.pop_front() {
                     Some(v) => {
                         n += 1;
-                        v
+                        v * gain
                     }
                     None => 0.0,
                 };
@@ -144,6 +151,10 @@ impl AudioPlayback {
     /// and captions follow, so they can never drift from what is heard.
     pub fn position_ms(&self) -> f64 {
         self.shared.consumed.load(Ordering::Relaxed) as f64 / self.channels as f64 / self.rate as f64 * 1000.0
+    }
+
+    pub fn set_gain(&self, gain: f32) {
+        self.shared.gain_bits.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn stop(&mut self) {
