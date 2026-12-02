@@ -32,6 +32,10 @@
   <a href="#license">License</a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/editor.png" alt="ScreenCraft editor with the timeline, captions, and preview">
+</p>
+
 <br>
 
 > **Origin.** This repository ([truevis/ScreenCraft](https://github.com/truevis/ScreenCraft), branch
@@ -113,7 +117,7 @@ Intel + NVIDIA graphics and high-DPI displays.
 
 The editor with the six-track timeline (video, zoom, camera, notes, captions, music):
 
-![The editor](docs/screenshots/editor.jpg)
+![The editor](docs/screenshots/editor.png)
 
 The recorder bar:
 
