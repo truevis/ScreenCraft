@@ -301,6 +301,7 @@ impl EditorState {
                         file_dur_ms: dur,
                         fade_in_ms: 0.0,
                         fade_out_ms: 0.0,
+                        volume_points: Vec::new(),
                     })
                 });
                 self.select(Sel::Music(id));

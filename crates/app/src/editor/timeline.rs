@@ -7,7 +7,7 @@ use super::{EditorState, Sel, Tab};
 use crate::kit;
 use crate::theme::*;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
-use screencraft_core::project::{Slice, ZoomRegion};
+use screencraft_core::project::{Slice, TimelineMarker, ZoomRegion};
 use std::sync::Arc;
 
 const LABEL_W: f32 = 58.0;
@@ -27,6 +27,8 @@ pub struct View {
     drag: Option<Drag>,
     preview: Option<Preview>,
     ctx_menu: Option<(String, Pos2)>,
+    marker_menu: Option<(String, Pos2, String)>,
+    chapters_menu: Option<Pos2>,
 }
 
 impl Default for View {
@@ -39,6 +41,8 @@ impl Default for View {
             drag: None,
             preview: None,
             ctx_menu: None,
+            marker_menu: None,
+            chapters_menu: None,
         }
     }
 }
@@ -65,6 +69,7 @@ enum Kind {
 enum Drag {
     Scrub { was_playing: bool },
     Block { kind: Kind, id: String, mode: Mode, x0: f32, a0: f64, b0: f64, moved: bool, group: bool, music: (f64, f64, f64) },
+    Marker { id: String, x0: f32, t0: f64, moved: bool },
     Bar { grab: f32 },
     VBar { grab: f32 },
 }
@@ -195,6 +200,26 @@ fn tools(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pa
                 .clicked()
             {
                 st.timeline.snap_enabled = !st.timeline.snap_enabled;
+            }
+            if kit::pill(ui, Some("plus"), "Marker", false, true, false, None)
+                .on_hover_text("Add chapter marker at playhead (M)")
+                .clicked()
+            {
+                st.add_marker_at_playhead();
+            }
+            let chap_label = if st.project.scene.markers.is_empty() {
+                "Chapters".to_string()
+            } else {
+                format!("Chapters ({})", st.project.scene.markers.len())
+            };
+            let chap_resp = kit::pill(ui, None, &chap_label, st.timeline.chapters_menu.is_some(), true, true, None)
+                .on_hover_text("View, jump to, delete, or export chapter markers");
+            if chap_resp.clicked() {
+                st.timeline.chapters_menu = if st.timeline.chapters_menu.is_some() {
+                    None
+                } else {
+                    Some(Pos2::new(chap_resp.rect.min.x, chap_resp.rect.max.y + 4.0))
+                };
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Speed of the selected clip
@@ -500,6 +525,7 @@ fn build_blocks(st: &mut EditorState, ctx: &egui::Context) -> (Vec<Block>, Vec<(
 fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Path) {
     let total = st.duration_ms().max(1.0);
     let (blocks, markers, note_lanes, (empty_layouts, empty_annots, empty_caps, empty_music)) = build_blocks(st, ui.ctx());
+    let tl_markers = st.project.scene.markers.clone();
 
     // ---- geometry --------------------------------------------------------------------
     let track_h = |t: usize| -> f32 {
@@ -692,14 +718,39 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
             }
         })
     };
+    let hit_tl_marker = |pos: Pos2| -> Option<(String, f64, String)> {
+        if pos.y < body_rect.min.y || pos.y > body_rect.min.y + RULER_H + 1.0 {
+            return None;
+        }
+        tl_markers.iter().rev().find_map(|m| {
+            let mx = x_of(m.time_ms);
+            let cy = ruler_rect.max.y - 6.0;
+            let hit_diamond = (pos.x - mx).abs() <= 9.0 && (pos.y - cy).abs() <= 10.0;
+            let hit_tag = !m.label.is_empty()
+                && pos.x >= mx
+                && pos.x <= mx + 82.0
+                && pos.y >= ruler_rect.min.y + 1.0
+                && pos.y <= ruler_rect.max.y;
+            if hit_diamond || hit_tag {
+                Some((m.id.clone(), m.time_ms, m.label.clone()))
+            } else {
+                None
+            }
+        })
+    };
 
     let preview_now = st.timeline.preview.clone();
     if resp_all.secondary_clicked() {
         st.timeline.ctx_menu = None;
+        st.timeline.marker_menu = None;
         if let Some(pos) = pointer {
             let in_tracks = pos.x >= tracks_left;
             let in_ruler = pos.y < body_rect.min.y + RULER_H + 1.0;
-            if in_tracks && !in_ruler {
+            if in_tracks && in_ruler {
+                if let Some((id, _, label)) = hit_tl_marker(pos) {
+                    st.timeline.marker_menu = Some((id, pos, label));
+                }
+            } else if in_tracks && !in_ruler {
                 if let Some((bi, _)) = hit_block(pos, &preview_now, v_off) {
                     if blocks[bi].kind == Kind::Clip {
                         let id = blocks[bi].id.clone();
@@ -716,6 +767,12 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
             let in_ruler = pos.y < body_rect.min.y + RULER_H + 1.0;
             if !in_tracks {
                 // label column: nothing
+            } else if let (true, Some((id, t_ms, _))) = (in_ruler, hit_tl_marker(pos)) {
+                if resp_all.drag_started() {
+                    st.timeline.drag = Some(Drag::Marker { id, x0: pos.x, t0: t_ms, moved: false });
+                } else {
+                    st.seek(t_ms);
+                }
             } else if let Some(r) = add_music_rect.filter(|r| r.translate(Vec2::new(0.0, 0.0)).contains(pos) && pos.y > ty(5, v_off) - 1.0) {
                 let _ = r;
                 st.add_music();
@@ -1016,6 +1073,19 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
                         st.timeline.drag = Some(Drag::Block { kind, id, mode, x0, a0, b0, moved, group, music });
                     }
                 }
+                Drag::Marker { id, x0, t0, mut moved } => {
+                    if (pos.x - x0).abs() >= 3.0 || moved {
+                        moved = true;
+                        let new_t = (t0 + (pos.x - x0) as f64 / ppm).clamp(0.0, total);
+                        let key = format!("marker-move-{id}");
+                        st.edit_keyed(Some(&key), |p| {
+                            if let Some(m) = p.scene.markers.iter_mut().find(|m| m.id == id) {
+                                m.time_ms = new_t;
+                            }
+                        });
+                        st.timeline.drag = Some(Drag::Marker { id, x0, t0, moved });
+                    }
+                }
                 Drag::Bar { grab } => {
                     let track = tracks_w;
                     let thumb_w = (track * track / inner_w).max(24.0);
@@ -1045,6 +1115,11 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
                     }
                 }
                 Drag::Bar { .. } | Drag::VBar { .. } => {}
+                Drag::Marker { t0, moved, .. } => {
+                    if !moved {
+                        st.seek(t0);
+                    }
+                }
                 Drag::Block { kind, id, mode, moved, group, a0, b0, .. } => {
                     if !moved {
                         // a click on a clip seeks there
@@ -1144,6 +1219,43 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
         }
         rpainter.rect_filled(Rect::from_min_size(Pos2::new(px - 6.0, top + 9.0), Vec2::splat(12.0)), CornerRadius { nw: 3, ne: 3, sw: 6, se: 6 }, ACCENT_2);
     }
+
+    // timeline chapter markers on the ruler (drawn after playhead so they stay visible at the playhead)
+    for m in &tl_markers {
+        let mx = x_of(m.time_ms);
+        if mx < ruler_clip.min.x - 10.0 || mx > ruler_clip.max.x + 10.0 {
+            continue;
+        }
+        let col = if m.color.trim().is_empty() {
+            parse_hex("#f59e0b")
+        } else {
+            parse_hex(&m.color)
+        };
+        if tracks_clip.height() > 2.0 {
+            tpainter.line_segment(
+                [Pos2::new(mx, tracks_clip.min.y), Pos2::new(mx, tracks_clip.max.y)],
+                Stroke::new(1.0, alpha(col, 0.24)),
+            );
+        }
+        if !m.label.is_empty() {
+            let short: String = m.label.chars().take(12).collect();
+            let text = if m.label.chars().count() > 12 { format!("{short}…") } else { short };
+            let tag_rect = Rect::from_min_size(Pos2::new(mx + 6.0, ruler_rect.min.y + 3.0), Vec2::new((text.len() as f32 * 5.8 + 10.0).min(78.0), 15.0));
+            if tag_rect.min.x < ruler_clip.max.x - 12.0 {
+                rpainter.rect_filled(tag_rect, CornerRadius::same(4), alpha(col, 0.22));
+                rpainter.rect_stroke(tag_rect, CornerRadius::same(4), Stroke::new(1.0, alpha(col, 0.65)), egui::StrokeKind::Inside);
+                rpainter.text(Pos2::new(tag_rect.min.x + 5.0, tag_rect.center().y), Align2::LEFT_CENTER, text, kit::font(10.0), TEXT);
+            }
+        }
+        let cy = ruler_rect.max.y - 6.0;
+        let diamond = vec![
+            Pos2::new(mx, cy - 6.0),
+            Pos2::new(mx + 6.0, cy),
+            Pos2::new(mx, cy + 6.0),
+            Pos2::new(mx - 6.0, cy),
+        ];
+        rpainter.add(Shape::convex_polygon(diamond, col, Stroke::new(1.2, BG)));
+    }
     // keep the playhead visible while playing a zoomed-in timeline
     if st.is_playing() && zoom > 1.0 && (px > tracks_clip.max.x - 20.0 || px < tracks_clip.min.x) {
         st.timeline.scroll_x = ((st.playhead_ms * ppm) as f32 - tracks_w * 0.2).clamp(0.0, max_scroll);
@@ -1202,9 +1314,17 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
     }
     ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, avail.max));
 
-    // cursor feedback on trim handles
+    // cursor feedback on trim handles and ruler markers
     if let Some(h) = resp_all.hover_pos() {
-        if let Some((_, mode)) = hit_block(h, &pv, v_off) {
+        if let Some((_, t_ms, lbl)) = hit_tl_marker(h) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let tip = if lbl.is_empty() {
+                format!("Marker · {}", fmt_ruler(t_ms))
+            } else {
+                format!("{lbl} ({})", fmt_ruler(t_ms))
+            };
+            resp_all.clone().on_hover_text(tip);
+        } else if let Some((_, mode)) = hit_block(h, &pv, v_off) {
             if mode != Mode::Move {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             } else {
@@ -1216,6 +1336,349 @@ fn body(st: &mut EditorState, ui: &mut egui::Ui, recordings_dir: &std::path::Pat
         ui.ctx().request_repaint();
     }
     clip_context_menu(st, ui.ctx(), recordings_dir);
+    marker_context_menu(st, ui.ctx());
+    chapters_dropdown_menu(st, ui.ctx());
+}
+
+const MARKER_COLORS: [(&str, &str); 5] = [
+    ("#f59e0b", "Amber"),
+    ("#06b6d4", "Cyan"),
+    ("#22c55e", "Green"),
+    ("#f43f5e", "Rose"),
+    ("#8b5cf6", "Violet"),
+];
+
+fn clamp_popup_pos(ctx: &egui::Context, pos: Pos2, w: f32, h: f32) -> Pos2 {
+    let scr = ctx.content_rect();
+    Pos2::new(
+        pos.x.clamp(scr.min.x + 8.0, (scr.max.x - w - 8.0).max(scr.min.x + 8.0)),
+        pos.y.clamp(scr.min.y + 8.0, (scr.max.y - h - 8.0).max(scr.min.y + 8.0)),
+    )
+}
+
+fn marker_context_menu(st: &mut EditorState, ctx: &egui::Context) {
+    let Some((marker_id, raw_pos, mut buf)) = st.timeline.marker_menu.clone() else {
+        return;
+    };
+    let Some(cur_color) = st.project.scene.markers.iter().find(|m| m.id == marker_id).map(|m| m.color.clone()) else {
+        st.timeline.marker_menu = None;
+        return;
+    };
+    let pos = clamp_popup_pos(ctx, raw_pos, 224.0, 140.0);
+    let mut picked_color: Option<String> = None;
+    let mut label_changed = false;
+    let mut delete_marker = false;
+    let mut submit_close = false;
+
+    let area = egui::Area::new(egui::Id::new("tl-marker-ctx"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(PANEL_2)
+                .stroke(Stroke::new(1.0, LINE_2))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(10))
+                .shadow(egui::Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(140) })
+                .show(ui, |ui| {
+                    ui.set_width(204.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
+                    ui.label(egui::RichText::new("Edit Marker").size(12.0).color(MUTED));
+                    let te = ui.add(
+                        egui::TextEdit::singleline(&mut buf)
+                            .desired_width(200.0)
+                            .font(kit::font(13.0))
+                            .hint_text("Chapter label")
+                            .margin(egui::Margin::symmetric(8, 5)),
+                    );
+                    if te.changed() {
+                        label_changed = true;
+                    }
+                    if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit_close = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for (hex, name) in MARKER_COLORS {
+                            let col = parse_hex(hex);
+                            let active = cur_color.eq_ignore_ascii_case(hex);
+                            let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                            ui.painter().circle_filled(r.center(), 8.5, col);
+                            if active {
+                                ui.painter().circle_stroke(r.center(), 10.0, Stroke::new(1.5, Color32::WHITE));
+                            } else if resp.hovered() {
+                                ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.0, LINE_2));
+                            }
+                            if resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                picked_color = Some(hex.to_string());
+                            }
+                        }
+                    });
+                    let (dr, dresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                    if dresp.hovered() {
+                        ui.painter().rect_filled(dr, CornerRadius::same(6), alpha(DANGER, 0.18));
+                    }
+                    ui.painter().text(Pos2::new(dr.min.x + 8.0, dr.center().y), Align2::LEFT_CENTER, "Delete marker", kit::font(12.5), DANGER);
+                    if dresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        delete_marker = true;
+                    }
+                });
+        });
+
+    if label_changed {
+        let new_lbl = buf.clone();
+        let id = marker_id.clone();
+        st.edit_keyed(Some(&format!("marker-lbl-{id}")), |p| {
+            if let Some(m) = p.scene.markers.iter_mut().find(|m| m.id == id) {
+                m.label = new_lbl;
+            }
+        });
+    }
+    if let Some(col) = picked_color {
+        let id = marker_id.clone();
+        st.edit(|p| {
+            if let Some(m) = p.scene.markers.iter_mut().find(|m| m.id == id) {
+                m.color = col;
+            }
+        });
+    }
+    if delete_marker {
+        let id = marker_id.clone();
+        st.edit(|p| p.scene.markers.retain(|m| m.id != id));
+        st.timeline.marker_menu = None;
+        return;
+    }
+
+    let outside = ctx.input(|i| i.pointer.any_pressed())
+        && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p));
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if submit_close || outside || esc {
+        st.timeline.marker_menu = None;
+    } else {
+        st.timeline.marker_menu = Some((marker_id, raw_pos, buf));
+    }
+}
+
+fn chapters_dropdown_menu(st: &mut EditorState, ctx: &egui::Context) {
+    let Some(raw_pos) = st.timeline.chapters_menu else {
+        return;
+    };
+    let est_h = (150.0 + st.project.scene.markers.len() as f32 * 28.0).min(390.0);
+    let pos = clamp_popup_pos(ctx, raw_pos, 260.0, est_h);
+    enum Act {
+        Seek(f64),
+        Delete(String),
+        ClearAll,
+        CopyYt,
+        SaveYt,
+        SaveCsv,
+    }
+    let mut act: Option<Act> = None;
+    let mut sorted_markers = st.project.scene.markers.clone();
+    sorted_markers.sort_by(|a, b| a.time_ms.partial_cmp(&b.time_ms).unwrap_or(std::cmp::Ordering::Equal));
+    let use_hours = sorted_markers.last().is_some_and(|m| m.time_ms >= 3_600_000.0);
+
+    let area = egui::Area::new(egui::Id::new("tl-chapters-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(PANEL_2)
+                .stroke(Stroke::new(1.0, LINE_2))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(6))
+                .shadow(egui::Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(140) })
+                .show(ui, |ui| {
+                    ui.set_min_width(248.0);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if !sorted_markers.is_empty() {
+                        ui.label(egui::RichText::new("Markers (drag on ruler to move, right-click to rename)").size(10.5).color(MUTED));
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+                            for m in &sorted_markers {
+                                let col = if m.color.trim().is_empty() { parse_hex("#f59e0b") } else { parse_hex(&m.color) };
+                                let ts = fmt_yt_timestamp(m.time_ms, use_hours);
+                                let lbl = if m.label.trim().is_empty() { "Chapter" } else { m.label.trim() };
+                                let (row_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+                                let del_r = Rect::from_min_size(Pos2::new(row_r.max.x - 24.0, row_r.min.y + 2.0), Vec2::new(22.0, 22.0));
+                                let seek_r = Rect::from_min_max(row_r.min, Pos2::new(del_r.min.x - 2.0, row_r.max.y));
+                                let seek_resp = ui.interact(seek_r, ui.id().with(("chap-seek", &m.id)), Sense::click());
+                                let del_resp = ui.interact(del_r, ui.id().with(("chap-del", &m.id)), Sense::click());
+                                if seek_resp.hovered() {
+                                    ui.painter().rect_filled(seek_r, CornerRadius::same(5), RAISE);
+                                }
+                                ui.painter().circle_filled(Pos2::new(seek_r.min.x + 10.0, seek_r.center().y), 4.0, col);
+                                ui.painter().text(
+                                    Pos2::new(seek_r.min.x + 20.0, seek_r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    format!("{ts}  {lbl}"),
+                                    kit::font(12.0),
+                                    TEXT,
+                                );
+                                if del_resp.hovered() {
+                                    ui.painter().rect_filled(del_r, CornerRadius::same(5), Color32::from_rgba_unmultiplied(0xf4, 0x3f, 0x5e, 45));
+                                }
+                                ui.painter().text(del_r.center(), Align2::CENTER_CENTER, "×", kit::font(13.5), if del_resp.hovered() { DANGER } else { MUTED });
+                                if seek_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    act = Some(Act::Seek(m.time_ms));
+                                }
+                                if del_resp.on_hover_text("Delete marker").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    act = Some(Act::Delete(m.id.clone()));
+                                }
+                            }
+                        });
+                        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+                        if cresp.hovered() {
+                            ui.painter().rect_filled(cr, CornerRadius::same(6), Color32::from_rgba_unmultiplied(0xf4, 0x3f, 0x5e, 32));
+                        }
+                        ui.painter().text(Pos2::new(cr.min.x + 10.0, cr.center().y), Align2::LEFT_CENTER, "Clear all markers", kit::font(12.0), DANGER);
+                        if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            act = Some(Act::ClearAll);
+                        }
+                        ui.add_space(4.0);
+                        let (sr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                        ui.painter().rect_filled(sr, 0.0, LINE_2);
+                        ui.add_space(4.0);
+                    }
+                    let item = |ui: &mut egui::Ui, label: &str| -> bool {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, CornerRadius::same(6), RAISE);
+                        }
+                        ui.painter().text(Pos2::new(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, label, kit::font(12.5), TEXT);
+                        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    };
+                    if item(ui, "Copy YouTube Chapters") {
+                        act = Some(Act::CopyYt);
+                    }
+                    if item(ui, "Save YouTube Chapters (.txt)") {
+                        act = Some(Act::SaveYt);
+                    }
+                    if item(ui, "Save Markers CSV (.csv)") {
+                        act = Some(Act::SaveCsv);
+                    }
+                });
+        });
+
+    let outside = ctx.input(|i| i.pointer.any_pressed())
+        && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p));
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+    if let Some(a) = act {
+        match a {
+            Act::Seek(t) => {
+                st.seek(t);
+                st.timeline.chapters_menu = None;
+            }
+            Act::Delete(id) => {
+                st.edit(|p| p.scene.markers.retain(|m| m.id != id));
+            }
+            Act::ClearAll => {
+                st.edit(|p| p.scene.markers.clear());
+                st.timeline.chapters_menu = None;
+                st.show_toast("Cleared all markers");
+            }
+            Act::CopyYt | Act::SaveYt | Act::SaveCsv => {
+                st.timeline.chapters_menu = None;
+                if st.project.scene.markers.is_empty() {
+                    st.show_toast("No markers yet — press M to add one");
+                    return;
+                }
+                match a {
+                    Act::CopyYt => {
+                        let text = format_youtube_chapters(&st.project.scene.markers);
+                        ctx.copy_text(text);
+                        let n = st.project.scene.markers.len();
+                        st.show_toast(format!("Copied {n} YouTube chapter{} to clipboard", if n == 1 { "" } else { "s" }));
+                    }
+                    Act::SaveYt => {
+                        let text = format_youtube_chapters(&st.project.scene.markers);
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(format!("{}-chapters.txt", st.project.name))
+                            .add_filter("Text", &["txt"])
+                            .save_file()
+                        {
+                            match std::fs::write(&path, text) {
+                                Ok(()) => st.show_toast("Saved YouTube chapters"),
+                                Err(e) => st.error = Some(format!("Could not save chapters: {e}")),
+                            }
+                        }
+                    }
+                    Act::SaveCsv => {
+                        let csv = format_markers_csv(&st.project.scene.markers);
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(format!("{}-markers.csv", st.project.name))
+                            .add_filter("CSV", &["csv"])
+                            .save_file()
+                        {
+                            match std::fs::write(&path, csv) {
+                                Ok(()) => st.show_toast("Saved markers CSV"),
+                                Err(e) => st.error = Some(format!("Could not save markers CSV: {e}")),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    } else if outside || esc {
+        st.timeline.chapters_menu = None;
+    }
+}
+
+fn fmt_yt_timestamp(ms: f64, use_hours: bool) -> String {
+    let total_sec = (ms.max(0.0) / 1000.0).floor() as u64;
+    let h = total_sec / 3600;
+    let m = (total_sec % 3600) / 60;
+    let s = total_sec % 60;
+    if use_hours {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+pub fn format_youtube_chapters(markers: &[TimelineMarker]) -> String {
+    if markers.is_empty() {
+        return String::new();
+    }
+    let mut sorted = markers.to_vec();
+    sorted.sort_by(|a, b| a.time_ms.partial_cmp(&b.time_ms).unwrap_or(std::cmp::Ordering::Equal));
+    let max_ms = sorted.last().map(|m| m.time_ms).unwrap_or(0.0);
+    let use_hours = max_ms >= 3_600_000.0;
+    let mut lines = Vec::with_capacity(sorted.len() + 1);
+    if (sorted[0].time_ms.max(0.0) / 1000.0).floor() as u64 > 0 {
+        lines.push(format!("{} Intro", fmt_yt_timestamp(0.0, use_hours)));
+    }
+    for m in &sorted {
+        let lbl = m.label.trim();
+        let lbl = if lbl.is_empty() { "Chapter" } else { lbl };
+        lines.push(format!("{} {lbl}", fmt_yt_timestamp(m.time_ms, use_hours)));
+    }
+    lines.join("\n")
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn format_markers_csv(markers: &[TimelineMarker]) -> String {
+    let mut sorted = markers.to_vec();
+    sorted.sort_by(|a, b| a.time_ms.partial_cmp(&b.time_ms).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = String::from("timecode,time_ms,label,color\n");
+    for m in &sorted {
+        let ms = m.time_ms.max(0.0);
+        let total_ms = ms.round() as u64;
+        let sec = total_ms / 1000;
+        let rem = total_ms % 1000;
+        let tc = format!("{}:{:02}:{:02}.{:03}", sec / 3600, (sec % 3600) / 60, sec % 60, rem);
+        out.push_str(&format!("{tc},{:.0},{},{}\n", ms, csv_escape(&m.label), csv_escape(&m.color)));
+    }
+    out
 }
 
 fn clip_context_menu(st: &mut EditorState, ctx: &egui::Context, recordings_dir: &std::path::Path) {
@@ -1703,5 +2166,20 @@ mod tests {
         // Shift+click with no prior selection selects the clicked item
         let sel = update_range_selection(&ordered, &[], "c", true);
         assert_eq!(sel, vec!["c"]);
+    }
+
+    #[test]
+    fn youtube_chapters_and_csv_formatting() {
+        let markers = vec![
+            TimelineMarker { id: "m2".into(), time_ms: 65_000.0, label: "Deep, \"Dive\"".into(), color: "#06b6d4".into() },
+            TimelineMarker { id: "m1".into(), time_ms: 12_500.0, label: "Setup".into(), color: "#f59e0b".into() },
+        ];
+        let yt = format_youtube_chapters(&markers);
+        assert_eq!(yt, "0:00 Intro\n0:12 Setup\n1:05 Deep, \"Dive\"");
+
+        let csv = format_markers_csv(&markers);
+        assert!(csv.starts_with("timecode,time_ms,label,color\n"));
+        assert!(csv.contains("0:00:12.500,12500,Setup,#f59e0b\n"));
+        assert!(csv.contains("0:01:05.000,65000,\"Deep, \"\"Dive\"\"\",#06b6d4\n"));
     }
 }

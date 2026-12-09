@@ -77,12 +77,43 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let by = (p.y - rect.y) / rect.w;
             let a = rect.z / rect.w;
             let uv = cover(bx, by, u.v[0].zw, a);
-            col = rgb(textureSampleLevel(cy, samp, uv, 0.0).r, textureSampleLevel(cu, samp, uv, 0.0).r, textureSampleLevel(cv, samp, uv, 0.0).r);
+            let y0 = textureSampleLevel(cy, samp, uv, 0.0).r;
+            col = rgb(y0, textureSampleLevel(cu, samp, uv, 0.0).r, textureSampleLevel(cv, samp, uv, 0.0).r);
             if (blend2 > 0.003) {
                 let uv2 = cover(bx, by, vec2<f32>(u.v[4].w, u.v[5].x), a);
                 let c2 = rgb(textureSampleLevel(c2y, samp, uv2, 0.0).r, textureSampleLevel(c2u, samp, uv2, 0.0).r, textureSampleLevel(c2v, samp, uv2, 0.0).r);
                 col = mix(col, c2, blend2);
             }
+            let exposure = u.v[5].y;
+            let contrast = u.v[5].z;
+            let temp = u.v[5].w;
+            let tint = u.v[6].x;
+            let saturation = u.v[6].y;
+            let sharpen = u.v[6].z;
+            let vignette = u.v[6].w;
+            if (sharpen > 0.001) {
+                let texel = 1.0 / max(u.v[0].zw, vec2<f32>(1.0));
+                let y_avg = 0.25 * (
+                    textureSampleLevel(cy, samp, uv + vec2<f32>(texel.x, 0.0), 0.0).r +
+                    textureSampleLevel(cy, samp, uv - vec2<f32>(texel.x, 0.0), 0.0).r +
+                    textureSampleLevel(cy, samp, uv + vec2<f32>(0.0, texel.y), 0.0).r +
+                    textureSampleLevel(cy, samp, uv - vec2<f32>(0.0, texel.y), 0.0).r
+                );
+                col += vec3<f32>((y0 - y_avg) * sharpen * 1.5);
+            }
+            if (abs(exposure) > 0.0001) {
+                col *= exp2(exposure);
+            }
+            col = max(col * vec3<f32>(1.0 + temp * 0.18, 1.0 + tint * 0.15, 1.0 - temp * 0.18), vec3<f32>(0.0));
+            col = (col - vec3<f32>(0.5)) * (1.0 + contrast * 0.8) + vec3<f32>(0.5);
+            let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+            col = mix(vec3<f32>(luma), col, 1.0 + saturation);
+            if (vignette > 0.001) {
+                let vc = (vec2<f32>(bx, by) - vec2<f32>(0.5)) * 2.0;
+                let r2 = smoothstep(0.0, 1.5, dot(vc, vc));
+                col *= 1.0 - vignette * 0.65 * r2;
+            }
+            col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
         }
         out = vec4<f32>(col * mask + out.rgb * (1.0 - mask), mask + out.a * (1.0 - mask));
     }

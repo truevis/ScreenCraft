@@ -4,7 +4,7 @@
 
 use crate::input::{CursorKind, InputLog};
 use crate::project::{Project, Rect, ZoomKind};
-use crate::spring::{ease, smooth_damp, Spring};
+use crate::spring::{eval_easing, smooth_damp, Spring};
 use crate::timeline::{output_duration_ms, output_to_source};
 use serde::{Deserialize, Serialize};
 
@@ -237,8 +237,8 @@ pub fn compute_track(p: &Project, input: &InputLog, fps: f64) -> RenderTrack {
             } else {
                 let ein = z.ease_in_ms.unwrap_or(anim.ease_in_ms).max(1.0);
                 let eout = z.ease_out_ms.unwrap_or(anim.ease_out_ms).max(1.0);
-                let a = ease((t_src - z.source_start_ms) / ein);
-                let b = ease((z.source_end_ms - t_src) / eout);
+                let a = eval_easing(z.easing, (t_src - z.source_start_ms) / ein);
+                let b = eval_easing(z.easing, (z.source_end_ms - t_src) / eout);
                 a.min(b)
             };
             let level = z.zoom.max(1.0).ln() * env;

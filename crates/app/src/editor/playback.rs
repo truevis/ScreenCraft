@@ -8,12 +8,78 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiveLevels {
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub momentary_lufs: f32,
+    pub short_term_lufs: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    fn new(b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> Self {
+        Self { b0, b1, b2, a1, a2, z1: 0.0, z2: 0.0 }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// ITU-R BS.1770-4 K-weighting filter pair at 48 kHz for one channel.
+#[derive(Clone, Copy)]
+struct KWeightChannel {
+    pre: Biquad,
+    rlb: Biquad,
+}
+
+impl KWeightChannel {
+    fn new() -> Self {
+        Self {
+            pre: Biquad::new(
+                1.53512485958697,
+                -2.69169618940638,
+                1.19839281085285,
+                -1.69065929318241,
+                0.73248077421585,
+            ),
+            rlb: Biquad::new(1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, sample: f32) -> f64 {
+        let x = if sample.is_finite() { sample as f64 } else { 0.0 };
+        let s1 = self.pre.process(x);
+        self.rlb.process(s1)
+    }
+}
+
 struct Shared {
     buf: Mutex<VecDeque<f32>>,
     generation: AtomicU64,
     /// Samples the device actually took from the buffer since `play` (silence from underruns is not counted).
     consumed: AtomicU64,
     gain_bits: AtomicU32,
+    peak_l_bits: AtomicU32,
+    peak_r_bits: AtomicU32,
+    momentary_lufs_bits: AtomicU32,
+    short_term_lufs_bits: AtomicU32,
 }
 
 pub struct AudioPlayback {
@@ -35,6 +101,10 @@ impl AudioPlayback {
             generation: AtomicU64::new(0),
             consumed: AtomicU64::new(0),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            peak_l_bits: AtomicU32::new(0.0f32.to_bits()),
+            peak_r_bits: AtomicU32::new(0.0f32.to_bits()),
+            momentary_lufs_bits: AtomicU32::new((-70.0f32).to_bits()),
+            short_term_lufs_bits: AtomicU32::new((-70.0f32).to_bits()),
         });
         let sc = conf.config();
         let sh = shared.clone();
@@ -42,16 +112,41 @@ impl AudioPlayback {
             let mut b = sh.buf.lock().unwrap();
             let gain = f32::from_bits(sh.gain_bits.load(Ordering::Relaxed));
             let mut n = 0u64;
+            let mut blk_l = 0.0f32;
+            let mut blk_r = 0.0f32;
+            let mut ch = 0usize;
             for s in out.iter_mut() {
-                *s = match b.pop_front() {
+                let v = match b.pop_front() {
                     Some(v) => {
                         n += 1;
                         v * gain
                     }
                     None => 0.0,
                 };
+                *s = v;
+                let a = v.abs();
+                if channels <= 1 {
+                    blk_l = blk_l.max(a);
+                    blk_r = blk_r.max(a);
+                } else {
+                    if ch == 0 {
+                        blk_l = blk_l.max(a);
+                    } else if ch == 1 {
+                        blk_r = blk_r.max(a);
+                    }
+                    ch += 1;
+                    if ch >= channels {
+                        ch = 0;
+                    }
+                }
             }
             sh.consumed.fetch_add(n, Ordering::Relaxed);
+            let prev_l = f32::from_bits(sh.peak_l_bits.load(Ordering::Relaxed));
+            let prev_r = f32::from_bits(sh.peak_r_bits.load(Ordering::Relaxed));
+            let next_l = (prev_l * 0.85).max(blk_l).clamp(0.0, 2.0);
+            let next_r = (prev_r * 0.85).max(blk_r).clamp(0.0, 2.0);
+            sh.peak_l_bits.store(next_l.to_bits(), Ordering::Relaxed);
+            sh.peak_r_bits.store(next_r.to_bits(), Ordering::Relaxed);
         };
         let err = |e| eprintln!("[screencraft] audio output error: {e}");
         let stream = match conf.sample_format() {
@@ -87,6 +182,10 @@ impl AudioPlayback {
         let gen = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.buf.lock().unwrap().clear();
         self.shared.consumed.store(0, Ordering::Relaxed);
+        self.shared.peak_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.shared.peak_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.shared.momentary_lufs_bits.store((-70.0f32).to_bits(), Ordering::Relaxed);
+        self.shared.short_term_lufs_bits.store((-70.0f32).to_bits(), Ordering::Relaxed);
         let shared = self.shared.clone();
         let (rate, channels) = (self.rate, self.channels);
         std::thread::Builder::new()
@@ -99,6 +198,9 @@ impl AudioPlayback {
                 let step = 48_000.0 / rate as f64;
                 let mut frac = 0.0f64;
                 let mut carry: Option<[f32; 2]> = None;
+                let mut kw_l = KWeightChannel::new();
+                let mut kw_r = KWeightChannel::new();
+                let mut lufs_blocks: VecDeque<f64> = VecDeque::with_capacity(32);
                 while shared.generation.load(Ordering::SeqCst) == gen {
                     if shared.buf.lock().unwrap().len() >= target {
                         std::thread::sleep(Duration::from_millis(15));
@@ -106,6 +208,15 @@ impl AudioPlayback {
                     }
                     let pcm = soundtrack.render(pos, chunk);
                     pos += chunk as u64;
+                    let mut sum_l = 0.0f64;
+                    let mut sum_r = 0.0f64;
+                    let frames = pcm.len() / 2;
+                    for frame in pcm.chunks_exact(2) {
+                        let kl = kw_l.process(frame[0]);
+                        let kr = kw_r.process(frame[1]);
+                        sum_l += kl * kl;
+                        sum_r += kr * kr;
+                    }
                     let mut out: Vec<f32> = Vec::with_capacity(chunk * channels * 2);
                     let n = pcm.len() / 2;
                     let at = |i: isize| -> [f32; 2] {
@@ -141,6 +252,28 @@ impl AudioPlayback {
                     if shared.generation.load(Ordering::SeqCst) != gen {
                         break;
                     }
+                    if frames > 0 {
+                        let z = (sum_l + sum_r) / frames as f64;
+                        if lufs_blocks.len() == 30 {
+                            lufs_blocks.pop_front();
+                        }
+                        lufs_blocks.push_back(z);
+                        let m_n = lufs_blocks.len().min(4);
+                        let m_z = lufs_blocks.iter().rev().take(m_n).sum::<f64>() / m_n as f64;
+                        let m_lufs = if m_z > 0.0 {
+                            (-0.691 + 10.0 * m_z.log10()).clamp(-70.0, 6.0) as f32
+                        } else {
+                            -70.0
+                        };
+                        let s_z = lufs_blocks.iter().sum::<f64>() / lufs_blocks.len() as f64;
+                        let s_lufs = if s_z > 0.0 {
+                            (-0.691 + 10.0 * s_z.log10()).clamp(-70.0, 6.0) as f32
+                        } else {
+                            -70.0
+                        };
+                        shared.momentary_lufs_bits.store(m_lufs.to_bits(), Ordering::Relaxed);
+                        shared.short_term_lufs_bits.store(s_lufs.to_bits(), Ordering::Relaxed);
+                    }
                     shared.buf.lock().unwrap().extend(out);
                 }
             })
@@ -157,8 +290,19 @@ impl AudioPlayback {
         self.shared.gain_bits.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
+    pub fn levels(&self) -> LiveLevels {
+        LiveLevels {
+            peak_l: f32::from_bits(self.shared.peak_l_bits.load(Ordering::Relaxed)),
+            peak_r: f32::from_bits(self.shared.peak_r_bits.load(Ordering::Relaxed)),
+            momentary_lufs: f32::from_bits(self.shared.momentary_lufs_bits.load(Ordering::Relaxed)),
+            short_term_lufs: f32::from_bits(self.shared.short_term_lufs_bits.load(Ordering::Relaxed)),
+        }
+    }
+
     pub fn stop(&mut self) {
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         self.shared.buf.lock().unwrap().clear();
+        self.shared.momentary_lufs_bits.store((-70.0f32).to_bits(), Ordering::Relaxed);
+        self.shared.short_term_lufs_bits.store((-70.0f32).to_bits(), Ordering::Relaxed);
     }
 }

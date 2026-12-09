@@ -10,6 +10,7 @@ pub mod denoise;
 pub mod devices;
 pub mod loudness;
 pub mod mix;
+pub mod voice;
 
 pub use align::{AlignStats, StreamAligner, OUT_CHANNELS, OUT_RATE};
 pub use capture::{AudioBlock, AudioCapture, CaptureConfig, Source};

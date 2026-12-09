@@ -572,6 +572,7 @@ impl McpServer {
             instant,
             ease_in_ms: None,
             ease_out_ms: None,
+            easing: Default::default(),
         };
         project.scene.zooms.push(region.clone());
         pkg.save_project(&project)?;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::theme::*;
 use crate::editor::{ops, Sel};
-use screencraft_core::project::{CameraConfig, Point};
+use screencraft_core::project::{CameraColorConfig, CameraConfig, Point};
 
 #[derive(Clone)]
 enum Target {
@@ -94,6 +94,35 @@ fn bubble_controls(st: &mut EditorState, ui: &mut Ui, c: &CameraConfig, target: 
             edit_cam(st, &t, &k("bcol"), |c| c.border_color = hex.clone());
         }
     }
+    ui.add_space(10.0);
+    eframe::egui::CollapsingHeader::new(eframe::egui::RichText::new("Color Correction").size(13.0).color(TEXT))
+        .id_salt(k("color-corr"))
+        .default_open(false)
+        .show(ui, |ui| {
+            let signed_pct = |v: f64| {
+                let p = (v * 100.0).round() as i32;
+                if p > 0 { format!("+{p}%") } else { format!("{p}%") }
+            };
+            macro_rules! csld {
+                ($key:expr, $label:expr, $get:expr, $range:expr, $fmt:expr, $set:expr) => {{
+                    let mut x = $get as f64;
+                    if kit::slider_default(ui, $label, &mut x, $range.0, $range.1, $range.2, Some(0.0), $fmt) {
+                        edit_cam(st, &t, &k($key), |c| $set(&mut c.color, x as f32));
+                    }
+                }};
+            }
+            csld!("cc-exp", "Exposure", c.color.exposure, (-2.0, 2.0, 0.05), |v| format!("{v:+.2} EV"), |cc: &mut CameraColorConfig, x| cc.exposure = x);
+            csld!("cc-con", "Contrast", c.color.contrast, (-1.0, 1.0, 0.02), signed_pct, |cc: &mut CameraColorConfig, x| cc.contrast = x);
+            csld!("cc-tmp", "Temperature", c.color.temperature, (-1.0, 1.0, 0.02), signed_pct, |cc: &mut CameraColorConfig, x| cc.temperature = x);
+            csld!("cc-tnt", "Tint", c.color.tint, (-1.0, 1.0, 0.02), signed_pct, |cc: &mut CameraColorConfig, x| cc.tint = x);
+            csld!("cc-sat", "Saturation", c.color.saturation, (-1.0, 1.0, 0.02), signed_pct, |cc: &mut CameraColorConfig, x| cc.saturation = x);
+            csld!("cc-shp", "Sharpen", c.color.sharpen, (0.0, 1.0, 0.02), pct, |cc: &mut CameraColorConfig, x| cc.sharpen = x);
+            csld!("cc-vig", "Vignette", c.color.vignette, (0.0, 1.0, 0.02), pct, |cc: &mut CameraColorConfig, x| cc.vignette = x);
+            ui.add_space(4.0);
+            if kit::btn_line(ui, "Reset", false).clicked() {
+                edit_cam(st, &t, &k("cc-reset"), |c| c.color = CameraColorConfig::default());
+            }
+        });
 }
 
 pub fn show(st: &mut EditorState, ui: &mut Ui) {

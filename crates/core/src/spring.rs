@@ -1,5 +1,6 @@
 //! Damped spring integrator used for camera and cursor motion.
 
+use crate::project::EasingKind;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +74,28 @@ pub fn ease(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
+/// Evaluate a zoom easing curve at normalised progress `t` (clamped to `0.0..=1.0`).
+pub fn eval_easing(kind: EasingKind, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    match kind {
+        EasingKind::Smooth => ease(t),
+        EasingKind::Linear => t,
+        EasingKind::EaseIn => t * t * t,
+        EasingKind::EaseOut => {
+            let u = 1.0 - t;
+            1.0 - u * u * u
+        }
+        EasingKind::EaseInOut => {
+            if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                let u = -2.0 * t + 2.0;
+                1.0 - (u * u * u) / 2.0
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +144,33 @@ mod tests {
             max = max.max(s.x);
         }
         assert!(max > 1.05);
+    }
+
+    #[test]
+    fn eval_easing_endpoints_clamping_and_monotonicity() {
+        let kinds = [
+            EasingKind::Smooth,
+            EasingKind::Linear,
+            EasingKind::EaseIn,
+            EasingKind::EaseOut,
+            EasingKind::EaseInOut,
+        ];
+        for kind in kinds {
+            assert_eq!(eval_easing(kind, -0.5), 0.0);
+            assert_eq!(eval_easing(kind, 0.0), 0.0);
+            assert_eq!(eval_easing(kind, 1.0), 1.0);
+            assert_eq!(eval_easing(kind, 1.5), 1.0);
+            let mut prev = 0.0;
+            for i in 0..=100 {
+                let y = eval_easing(kind, i as f64 / 100.0);
+                assert!(y >= prev - 1e-12 && (0.0..=1.0).contains(&y), "{kind:?} step {i}: {y}");
+                prev = y;
+            }
+        }
+        assert!((eval_easing(EasingKind::Linear, 0.25) - 0.25).abs() < 1e-12);
+        assert!((eval_easing(EasingKind::EaseIn, 0.5) - 0.125).abs() < 1e-12);
+        assert!((eval_easing(EasingKind::EaseOut, 0.5) - 0.875).abs() < 1e-12);
+        assert!((eval_easing(EasingKind::EaseInOut, 0.5) - 0.5).abs() < 1e-12);
+        assert!((eval_easing(EasingKind::Smooth, 0.5) - 0.5).abs() < 1e-12);
     }
 }

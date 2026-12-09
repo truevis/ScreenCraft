@@ -105,6 +105,13 @@ Intel + NVIDIA graphics and high-DPI displays.
 - **Loudness target & background noise reduction:** one-click loudness normalization in the Audio
   tab (YouTube `-14 LUFS`, Podcast `-16 LUFS`, Broadcast `-23 LUFS`, or custom target with a
   `-1.0 dBTP` true-peak limiter) and spectral noise reduction for steady fan noise, hum, and hiss.
+- **FilmCraft-inspired editor enhancements** (inspired by [FilmCraft](https://github.com/storytold/filmcraft)):
+  - **Fast timeline editing:** `Q` / `W` ripple-trim clip start/end to playhead, `J` / `K` / `L` shuttle playback (`-4×` to `4×`), and `Home` / `End` jump to timeline start/end.
+  - **Colored timeline markers & chapter export:** press `M` (or `+ Marker`) to drop named, colored markers on the ruler and export **YouTube Chapters** (copy or `.txt`) or **CSV**.
+  - **Live audio metering, Voice Polish DSP & volume keyframes:** real-time L/R peak bars + Momentary/Short-term LUFS meters in the Audio tab, a Voice Polish DSP chain (80 Hz high-pass, 3-band voice EQ, soft-knee compressor), and per-point volume automation for mic and music clips.
+  - **Webcam color correction:** GPU sliders in the Camera tab (and per-block overrides) for Exposure, Contrast, Temperature, Tint, Saturation, Sharpen, and Vignette.
+  - **Zoom easing curves & navigator:** selectable easing (`Smooth`, `Linear`, `Ease In`, `Ease Out`, `Ease In Out`) and a `◀ ◆ ▶` keyframe navigator in the Zoom tab.
+  - **Non-blocking background export & timeline interchange:** minimize active exports to keep editing with a live progress pill in the top bar, and export timelines as **OpenTimelineIO (`.otio`)** or **FCPXML (`.fcpxml`)**.
 - The built-in update check is removed.
 
 **Build tooling**
@@ -143,19 +150,19 @@ The recorder bar:
 
 **Editing** (one window per project; a **Save** button, `Ctrl+S`, and unsaved edits are asked about before it closes)
 - **Timeline:** video, zoom, camera, notes (annotations), captions and music tracks. Trim, split,
-  reorder, duplicate, per-clip speed, idle fast-forward, speed ramps, freeze frames, and **magnetic
+  `Q` / `W` ripple-trim to playhead, `J` / `K` / `L` shuttle playback, reorder, duplicate, per-clip speed, idle fast-forward, speed ramps, freeze frames, colored **timeline markers** (`M`) with YouTube Chapters / CSV export, and **magnetic
   snapping** (`Alt` to bypass) with visual snap guides. Edits ripple: zooms, captions and notes
   follow the footage, and music after a trimmed or deleted clip moves with it. Zooms are generated
   automatically the first time a recording opens.
 - **Full-screen preview** (`F11`, or the button beside the preview quality; `Esc` leaves): renders at full resolution with a positional scrubber, mute button, and volume control.
-- **Zoom and pan:** automatic regions from clicks and typing, or your own; follow the cursor or hold a point.
+- **Zoom and pan:** automatic regions from clicks and typing, or your own; follow the cursor or hold a point; selectable easing curves and `◀ ◆ ▶` navigator.
 - **Cursor and motion:** size, four styles, smoothing, click effects, highlight, camera smoothness.
 - **Appearance:** twelve procedural wallpapers (still or drifting / bokeh / waves / dust), gradient,
   colour or your own image, optional blur, padding, corners, shadow, watermark, and **device frames**
   (laptop, monitor, tablet, phone, browser).
 - **Camera:** a bubble (`Circle`, `Square`, `4:3`, `16:9`, `3:4`) or side-by-side / large /
   camera-only layouts, dragged and resized directly on the preview with 8-point snapping, horizontal
-  mirror, independent shadow strength, and per-block overrides over time.
+  mirror, independent shadow strength, GPU **Color Correction** (Exposure, Contrast, Temperature, Tint, Saturation, Sharpen, Vignette), and per-block overrides over time.
 - **Annotate:** text, arrows, boxes, circles, highlights, timed **images**, blur, pixelate and
   spotlight, dragged on the preview with `None` / `Fade` / `Pop` / `Slide` animations; on-screen
   **shortcut display**.
@@ -164,9 +171,9 @@ The recorder bar:
   **transcript editing** (cut words, filler words, or pause gaps straight from the transcript, or
   restore them any time), SRT import / export, and Subtitle / Minimal / TikTok styles.
 - **Transitions** at cuts: dissolve, fade, flash, blur, slide, zoom.
-- **Audio:** levels, **loudness target** normalization (YouTube `-14 LUFS`, Podcast `-16 LUFS`,
+- **Audio:** live L/R peak and Momentary/Short-term LUFS meters, **Voice Polish** DSP (80 Hz high-pass, 3-band EQ, soft-knee compressor), **loudness target** normalization (YouTube `-14 LUFS`, Podcast `-16 LUFS`,
   Broadcast `-23 LUFS` with `-1.0 dBTP` ceiling limiter), **background noise reduction** for fans,
-  hum, and hiss, **music** clips with fades and ducking under speech, and click / typing **sound
+  hum, and hiss, **music** clips with fades, volume keyframes, and ducking under speech, and click / typing **sound
   effects**.
 - **Crop, aspect ratio, presets, undo / redo and raw-file access.**
 
@@ -182,7 +189,7 @@ corners and wallpapers are opt-in), with sentence-case subtitles on a dark box, 
 | GIF | 15 fps, up to 540 px | none |
 
 Native (defaults to the edited video's resolution) or 720p to 4K at 30 / 60 fps, four quality levels, optional motion blur and an optional **compress after
-export** pass. A standalone **compressor** window re-encodes any H.264 MP4 smaller. Exports of the
+export** pass. Active exports run in the background and can be minimized (`Continue Editing`) with a live progress pill in the top bar. Timelines can also be exported as **OpenTimelineIO (`.otio`)** or **FCPXML (`.fcpxml`)**. A standalone **compressor** window re-encodes any H.264 MP4 smaller. Exports of the
 software codecs are deterministic. ScreenCraft bundles **no H.264 codec**; see [COMPLIANCE.md](COMPLIANCE.md).
 
 ## Install
@@ -247,8 +254,8 @@ Exposed tools:
 
 ### Shortcuts
 
-`Space` play / pause (hold for 2×) · `S` split · `Z` add a zoom · `Delete` / `Backspace` remove the selection ·
-`Ctrl+D` duplicate · `Q` / `E` start / end · `A` / `D` previous / next zoom · `←` `→` step a frame (or nudge the selected timeline item) ·
+`Space` play / pause (hold for 2×) · `J` / `K` / `L` shuttle (`-4×` to `4×`) · `S` split · `Q` / `W` ripple-trim start / end to playhead · `M` add marker · `Z` add a zoom · `Delete` / `Backspace` remove the selection ·
+`Ctrl+D` duplicate · `Home` / `End` start / end · `A` / `D` previous / next zoom · `←` `→` step a frame (or nudge the selected timeline item) ·
 `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) undo / redo · `Ctrl+S` save · `Ctrl+E` export ·
 `Ctrl+A` select all zooms · `F11` full-screen preview (`Esc` to leave) ·
 `Ctrl + scroll` zoom the timeline · `Ctrl+Shift+R` start / stop recording

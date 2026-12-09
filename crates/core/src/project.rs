@@ -343,6 +343,17 @@ pub enum ZoomKind {
     Manual,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EasingKind {
+    #[default]
+    Smooth,
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ZoomRegion {
@@ -357,6 +368,8 @@ pub struct ZoomRegion {
     /// Per-region ease durations; `None` uses the project default.
     pub ease_in_ms: Option<f64>,
     pub ease_out_ms: Option<f64>,
+    #[serde(default)]
+    pub easing: EasingKind,
 }
 
 impl Default for ZoomRegion {
@@ -372,6 +385,27 @@ impl Default for ZoomRegion {
             instant: false,
             ease_in_ms: None,
             ease_out_ms: None,
+            easing: EasingKind::Smooth,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TimelineMarker {
+    pub id: String,
+    pub time_ms: f64,
+    pub label: String,
+    pub color: String,
+}
+
+impl Default for TimelineMarker {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            time_ms: 0.0,
+            label: String::new(),
+            color: "#f59e0b".into(),
         }
     }
 }
@@ -388,6 +422,21 @@ pub struct Scene {
     pub annotations: Vec<Annotation>,
     pub camera_layouts: Vec<CameraLayoutRegion>,
     pub subtitles: Vec<Subtitle>,
+    #[serde(default)]
+    pub markers: Vec<TimelineMarker>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VolumePoint {
+    pub time_ms: f64,
+    pub gain: f32,
+}
+
+impl Default for VolumePoint {
+    fn default() -> Self {
+        Self { time_ms: 0.0, gain: 1.0 }
+    }
 }
 
 /// A trimmed piece of an audio file in the project folder.
@@ -407,6 +456,8 @@ pub struct MusicClip {
     pub file_dur_ms: f64,
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
+    #[serde(default)]
+    pub volume_points: Vec<VolumePoint>,
 }
 
 /// An audio file in the project folder, positioned on the edited timeline.
@@ -473,6 +524,18 @@ impl Default for CursorConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CameraColorConfig {
+    pub exposure: f32,
+    pub contrast: f32,
+    pub temperature: f32,
+    pub tint: f32,
+    pub saturation: f32,
+    pub sharpen: f32,
+    pub vignette: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CameraConfig {
@@ -496,6 +559,8 @@ pub struct CameraConfig {
     pub border: bool,
     /// Border colour (hex) used when `border` is on.
     pub border_color: String,
+    #[serde(default)]
+    pub color: CameraColorConfig,
 }
 
 impl Default for CameraConfig {
@@ -514,6 +579,7 @@ impl Default for CameraConfig {
             shadow_intensity: 0.5,
             border: false,
             border_color: "#ffffff".into(),
+            color: CameraColorConfig::default(),
         }
     }
 }
@@ -664,6 +730,10 @@ impl Default for Animations {
     }
 }
 
+fn default_voice_polish_strength() -> f32 {
+    0.65
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AudioConfig {
@@ -698,6 +768,15 @@ pub struct AudioConfig {
     pub loudness_enabled: bool,
     /// Target integrated loudness in LUFS (YouTube: -14, Podcast: -16, Broadcast: -23).
     pub loudness_lufs: f64,
+    /// Voice-polish DSP chain (80 Hz HPF, gentle 3-band EQ, soft-knee compressor).
+    #[serde(default)]
+    pub voice_polish: bool,
+    /// Voice-polish blend strength (0..1).
+    #[serde(default = "default_voice_polish_strength")]
+    pub voice_polish_strength: f32,
+    /// Volume keyframes for the microphone lane.
+    #[serde(default)]
+    pub mic_volume_points: Vec<VolumePoint>,
 }
 
 impl Default for AudioConfig {
@@ -721,6 +800,9 @@ impl Default for AudioConfig {
             noise_reduction_strength: 0.65,
             loudness_enabled: false,
             loudness_lufs: -14.0,
+            voice_polish: false,
+            voice_polish_strength: default_voice_polish_strength(),
+            mic_volume_points: Vec::new(),
         }
     }
 }

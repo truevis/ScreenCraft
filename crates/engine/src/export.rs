@@ -1,6 +1,6 @@
 //! Render a project to a video file: decode -> compose on the GPU -> encode.
 
-use crate::audio_mix::{DenoisedSource, Lane, SegmentedNoiseProfile, Soundtrack};
+use crate::audio_mix::{DenoisedSource, Lane, SegmentedNoiseProfile, Soundtrack, VoicePolishedSource};
 use crate::package::Package;
 use crate::source::AudioSource;
 use screencraft_audio::loudness::{
@@ -404,6 +404,11 @@ pub fn audio_mix_fingerprint(package: &Package, project: &Project, track: &scree
         hash_f64(&mut h, c.dur_ms);
         hash_f64(&mut h, c.fade_in_ms);
         hash_f64(&mut h, c.fade_out_ms);
+        c.volume_points.len().hash(&mut h);
+        for vp in &c.volume_points {
+            hash_f64(&mut h, vp.time_ms);
+            hash_f64(&mut h, vp.gain as f64);
+        }
     }
 
     let a = &project.config.audio;
@@ -423,6 +428,13 @@ pub fn audio_mix_fingerprint(package: &Package, project: &Project, track: &scree
     hash_f64(&mut h, a.duck_level);
     a.noise_reduction.hash(&mut h);
     hash_f64(&mut h, a.noise_reduction_strength);
+    a.voice_polish.hash(&mut h);
+    hash_f64(&mut h, a.voice_polish_strength as f64);
+    a.mic_volume_points.len().hash(&mut h);
+    for vp in &a.mic_volume_points {
+        hash_f64(&mut h, vp.time_ms);
+        hash_f64(&mut h, vp.gain as f64);
+    }
 
     if a.click_sounds {
         track.clicks.len().hash(&mut h);
@@ -502,6 +514,8 @@ fn build_raw_soundtrack(
     }
     let strength = a.noise_reduction_strength.clamp(0.0, 1.0) as f32;
     let denoise = a.noise_reduction && strength > 1e-4;
+    let polish_strength = a.voice_polish_strength.clamp(0.0, 1.0);
+    let polish = a.voice_polish && polish_strength > 1e-4;
     let has_mic = project.media.mic.is_some()
         || project.media.mic_track.is_some()
         || project.media.resolved_segments().iter().any(|s| s.mic_track.is_some());
@@ -517,7 +531,11 @@ fn build_raw_soundtrack(
                 } else {
                     Box::new(src)
                 };
-                lanes.push(Lane { source, gain: master * a.device_volume as f32 });
+                lanes.push(Lane {
+                    source,
+                    gain: master * a.device_volume as f32,
+                    volume_points: Vec::new(),
+                });
             }
         }
         if !a.mute_microphone {
@@ -530,13 +548,20 @@ fn build_raw_soundtrack(
                     }
                 }
                 let level = mic.as_ref().map(|m| m.gain).unwrap_or(1.0);
-                let source: Box<dyn crate::audio_mix::PcmSource + Send> = if denoise {
+                let mut source: Box<dyn crate::audio_mix::PcmSource + Send> = if denoise {
                     let profile = project_noise_profile(package, project, true);
                     Box::new(DenoisedSource::new_mono(src, profile, strength))
                 } else {
                     Box::new(MonoAvg(src))
                 };
-                lanes.push(Lane { source, gain: master * a.mic_volume as f32 * level });
+                if polish {
+                    source = Box::new(VoicePolishedSource::new(source, polish_strength));
+                }
+                lanes.push(Lane {
+                    source,
+                    gain: master * a.mic_volume as f32 * level,
+                    volume_points: a.mic_volume_points.clone(),
+                });
             }
         }
     }
@@ -545,19 +570,34 @@ fn build_raw_soundtrack(
         let mic_path = package.dir.join(rel);
         if let Some(pcm) = decode_music(&mic_path) {
             let pcm_file = PcmFile { pcm: pcm.clone(), offset_ms: project.media.mic_offset_ms };
-            let source: Box<dyn crate::audio_mix::PcmSource + Send> = if denoise {
+            let mut source: Box<dyn crate::audio_mix::PcmSource + Send> = if denoise {
                 let profile = SegmentedNoiseProfile::from_single(estimate_pcm_noise_profile(&mic_path, &pcm));
                 Box::new(DenoisedSource::new_mono(pcm_file, profile, strength))
             } else {
                 Box::new(pcm_file)
             };
-            lanes.push(Lane { source, gain: master * a.mic_volume as f32 * 4.0 });
+            if polish {
+                source = Box::new(VoicePolishedSource::new(source, polish_strength));
+            }
+            lanes.push(Lane {
+                source,
+                gain: master * a.mic_volume as f32 * 4.0,
+                volume_points: a.mic_volume_points.clone(),
+            });
         }
     }
     let mut extras = crate::audio_mix::Extras { music_gain: master * a.music_volume as f32, duck_level: a.duck_level as f32, ..Default::default() };
     for c in &sc.music_clips {
         if let Some(pcm) = decode_music(&package.dir.join(&c.file)) {
-            extras.music.push(crate::audio_mix::MusicPlay { pcm, offset_ms: c.offset_ms, in_ms: c.in_ms, dur_ms: c.dur_ms, fade_in_ms: c.fade_in_ms, fade_out_ms: c.fade_out_ms });
+            extras.music.push(crate::audio_mix::MusicPlay {
+                pcm,
+                offset_ms: c.offset_ms,
+                in_ms: c.in_ms,
+                dur_ms: c.dur_ms,
+                fade_in_ms: c.fade_in_ms,
+                fade_out_ms: c.fade_out_ms,
+                volume_points: c.volume_points.clone(),
+            });
         }
     }
     if a.duck_music {

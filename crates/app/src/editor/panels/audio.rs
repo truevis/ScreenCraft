@@ -1,6 +1,10 @@
 use super::*;
+use crate::editor::playback::LiveLevels;
 use crate::editor::Sel;
+use crate::theme::{fmt_time, DANGER, LINE, LINE_2, MUTED, OK, PANEL_2, TEXT};
+use eframe::egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use screencraft_audio::loudness::{gain_db, BROADCAST_LUFS, PODCAST_LUFS, YOUTUBE_LUFS};
+use screencraft_core::project::VolumePoint;
 use screencraft_engine::LoudnessReport;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -18,6 +22,8 @@ pub struct AudioPanelState {
     pub just_finished: bool,
     pub error: Option<String>,
     pub rx: Option<Receiver<(u64, Result<LoudnessReport, String>)>>,
+    pub mic_kf_gain: f32,
+    pub music_kf_gain: f32,
 }
 
 impl Default for AudioPanelState {
@@ -32,6 +38,8 @@ impl Default for AudioPanelState {
             just_finished: false,
             error: None,
             rx: None,
+            mic_kf_gain: 1.0,
+            music_kf_gain: 1.0,
         }
     }
 }
@@ -65,10 +73,148 @@ impl AudioPanelState {
     }
 }
 
+const AMBER: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
+
+fn paint_peak_bar(ui: &mut Ui, label: &str, peak: f32) {
+    let db = if peak > 1e-5 { (20.0 * peak.log10()).clamp(-60.0, 0.0) } else { -60.0 };
+    let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 15.0), Sense::hover());
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, kit::font(11.5), MUTED);
+    let readout = if db <= -59.5 { "-∞".to_string() } else { format!("{db:.1} dB") };
+    let readout_col = if db > -3.0 {
+        DANGER
+    } else if db >= -12.0 {
+        AMBER
+    } else {
+        MUTED
+    };
+    ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, &readout, kit::font(11.0), readout_col);
+
+    let bar_x0 = rect.min.x + 16.0;
+    let bar_x1 = (rect.max.x - 54.0).max(bar_x0 + 20.0);
+    let bar = Rect::from_min_max(Pos2::new(bar_x0, rect.center().y - 4.0), Pos2::new(bar_x1, rect.center().y + 4.0));
+    ui.painter().rect_filled(bar, CornerRadius::same(3), PANEL_2);
+    ui.painter().rect_stroke(bar, CornerRadius::same(3), Stroke::new(1.0, LINE), StrokeKind::Inside);
+
+    if frac > 0.005 {
+        let w = bar.width();
+        let draw_seg = |a: f32, b: f32, col: Color32| {
+            let hi = frac.min(b);
+            if hi > a {
+                let seg = Rect::from_min_max(
+                    Pos2::new(bar.min.x + w * a, bar.min.y + 1.0),
+                    Pos2::new(bar.min.x + w * hi, bar.max.y - 1.0),
+                );
+                ui.painter().rect_filled(seg, CornerRadius::same(2), col);
+            }
+        };
+        draw_seg(0.0, 0.80, OK);
+        draw_seg(0.80, 0.95, AMBER);
+        draw_seg(0.95, 1.0, DANGER);
+    }
+}
+
+fn show_live_meters(st: &EditorState, ui: &mut Ui) {
+    kit::h3(ui, "Live meters", true);
+    let levels = st.audio.as_ref().map(|a| a.levels()).unwrap_or(LiveLevels {
+        peak_l: 0.0,
+        peak_r: 0.0,
+        momentary_lufs: -70.0,
+        short_term_lufs: -70.0,
+    });
+    if st.is_playing() || levels.peak_l > 1e-3 || levels.peak_r > 1e-3 {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+    paint_peak_bar(ui, "L", levels.peak_l);
+    paint_peak_bar(ui, "R", levels.peak_r);
+    let fmt_lufs = |v: f32| if v <= -69.5 { "—".to_string() } else { format!("{v:.1}") };
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("Momentary: {} LUFS", fmt_lufs(levels.momentary_lufs))).size(11.5).color(MUTED));
+        ui.label(egui::RichText::new("·").size(11.5).color(LINE_2));
+        ui.label(egui::RichText::new(format!("Short-term: {} LUFS", fmt_lufs(levels.short_term_lufs))).size(11.5).color(MUTED));
+    });
+}
+
+enum KfAction {
+    Add { time_ms: f64, gain: f32 },
+    SetGain { idx: usize, gain: f32 },
+    Remove { idx: usize },
+    Clear,
+}
+
+fn apply_kf_action(pts: &mut Vec<VolumePoint>, action: KfAction) {
+    match action {
+        KfAction::Add { time_ms, gain } => {
+            if let Some(existing) = pts.iter_mut().find(|p| (p.time_ms - time_ms).abs() < 20.0) {
+                existing.gain = gain;
+            } else {
+                pts.push(VolumePoint { time_ms, gain });
+            }
+            pts.sort_by(|a, b| a.time_ms.partial_cmp(&b.time_ms).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        KfAction::SetGain { idx, gain } => {
+            if let Some(p) = pts.get_mut(idx) {
+                p.gain = gain;
+            }
+        }
+        KfAction::Remove { idx } => {
+            if idx < pts.len() {
+                pts.remove(idx);
+            }
+        }
+        KfAction::Clear => pts.clear(),
+    }
+}
+
+fn keyframe_list_ui(
+    ui: &mut Ui,
+    id_prefix: &str,
+    label: &str,
+    target_time_ms: f64,
+    points: &[VolumePoint],
+    new_gain: &mut f32,
+) -> Option<KfAction> {
+    let mut action = None;
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(label).size(12.5).color(TEXT));
+    let mut g_new = *new_gain as f64;
+    if kit::slider_default(ui, "New keyframe gain", &mut g_new, 0.0, 2.0, 0.05, Some(1.0), pct) {
+        *new_gain = g_new as f32;
+    }
+    ui.horizontal(|ui| {
+        if kit::pill(ui, None, &format!("+ Keyframe ({})", fmt_time(target_time_ms)), false, true, false, None).clicked() {
+            action = Some(KfAction::Add { time_ms: target_time_ms, gain: *new_gain });
+        }
+        if !points.is_empty() && kit::pill(ui, None, "Clear", false, true, false, Some(DANGER)).clicked() {
+            action = Some(KfAction::Clear);
+        }
+    });
+    for (idx, pt) in points.iter().enumerate() {
+        ui.push_id((id_prefix, idx), |ui| {
+            ui.horizontal(|ui| {
+                ui.add_sized([44.0, 20.0], egui::Label::new(egui::RichText::new(fmt_time(pt.time_ms)).size(11.5).color(MUTED)));
+                let mut g = pt.gain as f64;
+                let sld = egui::Slider::new(&mut g, 0.0..=2.0)
+                    .step_by(0.05)
+                    .custom_formatter(|v, _| format!("{}%", (v * 100.0).round()));
+                if ui.add(sld).changed() {
+                    action = Some(KfAction::SetGain { idx, gain: g as f32 });
+                }
+                if ui.small_button("×").on_hover_text("Remove keyframe").clicked() {
+                    action = Some(KfAction::Remove { idx });
+                }
+            });
+        });
+    }
+    action
+}
+
 pub fn show(st: &mut EditorState, ui: &mut Ui) {
+    show_live_meters(st, ui);
     let a = st.project.config.audio.clone();
     let m = st.project.media.clone();
-    kit::h3(ui, "Audio", true);
+    kit::h3(ui, "Audio", false);
     if m.mic.is_none() && !m.has_microphone && !m.has_system_audio {
         note(ui, "No audio was recorded. Enable the microphone or system audio in the recorder toolbar.");
     }
@@ -112,6 +258,37 @@ pub fn show(st: &mut EditorState, ui: &mut Ui) {
         );
         if m.mic.is_none() && m.mic_track.is_none() && m.has_system_audio {
             kit::hint(ui, "Applied to device audio (this recording has no separate microphone track).");
+        }
+    }
+
+    kit::h3_help(
+        ui,
+        "Voice polish",
+        false,
+        "Applies an 80 Hz rumble filter, gentle 3-band voice EQ, and soft-knee compression to your microphone track.",
+    );
+    toggle(
+        st,
+        ui,
+        "Voice polish",
+        Some("80 Hz high-pass, gentle voice EQ, and soft-knee compression."),
+        a.voice_polish,
+        |p, v| p.config.audio.voice_polish = v,
+    );
+    if a.voice_polish {
+        slider_def(
+            st,
+            ui,
+            "a-vp-strength",
+            "Strength",
+            a.voice_polish_strength as f64,
+            (0.0, 1.0, 0.05),
+            0.65,
+            pct,
+            |p, v| p.config.audio.voice_polish_strength = v as f32,
+        );
+        if m.mic.is_none() && m.mic_track.is_none() {
+            kit::hint(ui, "Requires a separate microphone track.");
         }
     }
 
@@ -259,4 +436,72 @@ pub fn show(st: &mut EditorState, ui: &mut Ui) {
             st.delete_selected();
         }
     }
+
+    ui.add_space(10.0);
+    egui::CollapsingHeader::new(egui::RichText::new("Volume keyframes").size(13.0).color(TEXT))
+        .id_salt("a-volume-keyframes")
+        .default_open(!a.mic_volume_points.is_empty() || sel.as_ref().is_some_and(|c| !c.volume_points.is_empty()))
+        .show(ui, |ui| {
+            let mut mic_gain = st.panel.audio.mic_kf_gain;
+            let mic_action = keyframe_list_ui(
+                ui,
+                "mic-kf",
+                "Microphone (output timeline)",
+                st.playhead_ms.max(0.0),
+                &a.mic_volume_points,
+                &mut mic_gain,
+            );
+            st.panel.audio.mic_kf_gain = mic_gain;
+            if let Some(act) = mic_action {
+                match act {
+                    KfAction::SetGain { idx, gain } => {
+                        st.edit_keyed(Some(&format!("a-mic-kf-{idx}")), |p| {
+                            apply_kf_action(&mut p.config.audio.mic_volume_points, KfAction::SetGain { idx, gain });
+                        });
+                    }
+                    other => {
+                        st.edit(|p| apply_kf_action(&mut p.config.audio.mic_volume_points, other));
+                    }
+                }
+            }
+
+            if let Some(c) = &sel {
+                ui.add_space(6.0);
+                let clip_t = (st.playhead_ms - c.offset_ms).clamp(0.0, c.dur_ms.max(0.0));
+                let title = if c.name.is_empty() {
+                    "Selected music clip".to_string()
+                } else {
+                    format!("Music: {}", c.name)
+                };
+                let mut music_gain = st.panel.audio.music_kf_gain;
+                let music_action = keyframe_list_ui(
+                    ui,
+                    &format!("music-kf-{}", c.id),
+                    &title,
+                    clip_t,
+                    &c.volume_points,
+                    &mut music_gain,
+                );
+                st.panel.audio.music_kf_gain = music_gain;
+                if let Some(act) = music_action {
+                    let cid = c.id.clone();
+                    match act {
+                        KfAction::SetGain { idx, gain } => {
+                            st.edit_keyed(Some(&format!("a-music-kf-{cid}-{idx}")), move |p| {
+                                if let Some(mc) = p.scene.music_clips.iter_mut().find(|x| x.id == cid) {
+                                    apply_kf_action(&mut mc.volume_points, KfAction::SetGain { idx, gain });
+                                }
+                            });
+                        }
+                        other => {
+                            st.edit(move |p| {
+                                if let Some(mc) = p.scene.music_clips.iter_mut().find(|x| x.id == cid) {
+                                    apply_kf_action(&mut mc.volume_points, other);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
 }

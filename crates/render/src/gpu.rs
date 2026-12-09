@@ -576,7 +576,8 @@ impl Compositor {
             cu[2] = [c.radius, c.alpha, c.shadow, c.border];
             cu[3] = c.border_color;
             cu[4] = [c.mirror, h as f32 / 1080.0, blend2, c2.map(|p| p.w as f32).unwrap_or(1.0)];
-            cu[5] = [c2.map(|p| p.h as f32).unwrap_or(1.0), 0.0, 0.0, 0.0];
+            cu[5] = [c2.map(|p| p.h as f32).unwrap_or(1.0), c.color[0], c.color[1], c.color[2]];
+            cu[6] = [c.color[3], c.color[4], c.color[5], c.color[6]];
             self.queue.write_buffer(&self.cam_uniform, 0, bytemuck::cast_slice(&cu));
         }
 

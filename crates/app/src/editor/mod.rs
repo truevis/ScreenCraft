@@ -195,6 +195,7 @@ pub struct EditorState {
     pub playhead_ms: f64,
     playing: bool,
     rate: f64,
+    pub(crate) shuttle_rate: f64,
     play_anchor: Option<(Instant, f64)>,
     /// True while the soundtrack is playing: the playhead then follows the audio device's clock.
     audio_clock: bool,
@@ -238,6 +239,7 @@ pub struct EditorState {
     pub panel: panels::PanelState,
     pub dialogs: dialogs::Dialogs,
     pub title_edit: Option<String>,
+    toast: Option<(String, Instant)>,
     pub side_w: f32,
     pub tl_h: f32,
     /// A project the user asked to open from this window's Projects menu.
@@ -339,6 +341,7 @@ impl EditorState {
             playhead_ms: 0.0,
             playing: false,
             rate: 1.0,
+            shuttle_rate: 0.0,
             play_anchor: None,
             audio_clock: false,
             table,
@@ -375,6 +378,7 @@ impl EditorState {
             panel: panels::PanelState::default(),
             dialogs: dialogs::Dialogs::default(),
             title_edit: None,
+            toast: None,
             side_w: 340.0,
             tl_h: 350.0,
             open_request: None,
@@ -434,7 +438,7 @@ impl EditorState {
         } else if let Some(k) = w.strip_prefix("add-annot:") {
             self.add_annotation(k);
         } else if w == "export" {
-            self.export.open = true;
+            self.export.open_dialog();
         } else if w == "about" {
             self.dialogs.about = true;
         } else if w == "presets" {
@@ -454,6 +458,10 @@ impl EditorState {
                 _ => Tab::Appearance,
             };
         }
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
     }
 
     pub fn duration_ms(&self) -> f64 {
@@ -567,24 +575,22 @@ impl EditorState {
     fn restart_audio(&mut self) {
         self.ensure_track();
         self.audio_clock = false;
-        if self.audio.is_some() {
-            if let Some(a) = self.audio.as_mut() {
-                a.stop();
+        if let Some(a) = self.audio.as_mut() {
+            a.stop();
+        }
+        if self.playing && (self.rate - 1.0).abs() < 1e-6 && self.audio.is_some() {
+            // the soundtrack is that of the project without its jump cuts
+            let eff = self.project.effective();
+            let has_cuts = eff.scene.slices.len() != self.project.scene.slices.len();
+            if has_cuts && self.eff_track.is_none() {
+                self.eff_track = Some(compute_track(&eff, &self.input, TRACK_FPS));
             }
-            if self.playing {
-                // the soundtrack is that of the project without its jump cuts
-                let eff = self.project.effective();
-                let has_cuts = eff.scene.slices.len() != self.project.scene.slices.len();
-                if has_cuts && self.eff_track.is_none() {
-                    self.eff_track = Some(compute_track(&eff, &self.input, TRACK_FPS));
-                }
-                let track = if has_cuts { self.eff_track.as_ref().unwrap_or(&self.track) } else { &self.track };
-                let start = self.to_play(self.playhead_ms);
-                if let Ok(Some(st)) = build_soundtrack_preview(&self.package, &eff, track) {
-                    if let Some(a) = self.audio.as_mut() {
-                        a.play(st, start);
-                        self.audio_clock = self.rate == 1.0;
-                    }
+            let track = if has_cuts { self.eff_track.as_ref().unwrap_or(&self.track) } else { &self.track };
+            let start = self.to_play(self.playhead_ms);
+            if let Ok(Some(st)) = build_soundtrack_preview(&self.package, &eff, track) {
+                if let Some(a) = self.audio.as_mut() {
+                    a.play(st, start);
+                    self.audio_clock = true;
                 }
             }
         }
@@ -600,21 +606,29 @@ impl EditorState {
         if self.play_duration_ms() <= 0.0 {
             return;
         }
-        if self.playhead_ms >= self.duration_ms() - 1.0 {
+        if self.playhead_ms >= self.duration_ms() - 1.0 && self.rate >= 0.0 {
             self.playhead_ms = 0.0;
         }
         self.playing = true;
         self.play_anchor = Some((Instant::now(), self.to_play(self.playhead_ms)));
-        if self.audio.is_none() {
-            self.audio = AudioPlayback::new();
+        if self.rate >= 0.0 {
+            if self.audio.is_none() {
+                self.audio = AudioPlayback::new();
+            }
+            self.sync_audio_gain();
+            self.restart_audio();
+        } else {
+            self.audio_clock = false;
+            if let Some(a) = self.audio.as_mut() {
+                a.stop();
+            }
         }
-        self.sync_audio_gain();
-        self.restart_audio();
     }
 
     pub fn pause(&mut self) {
         self.playing = false;
         self.rate = 1.0;
+        self.shuttle_rate = 0.0;
         self.audio_clock = false;
         self.play_anchor = None;
         if let Some(a) = self.audio.as_mut() {
@@ -655,7 +669,14 @@ impl EditorState {
                     _ => p0 + t0.elapsed().as_secs_f64() * 1000.0 * self.rate,
                 };
                 // `t` counts play time (jump cuts skipped); the playhead sits on the timeline
-                if t >= self.play_duration_ms() {
+                if self.rate < 0.0 {
+                    if t <= 0.0 {
+                        self.playhead_ms = 0.0;
+                        self.pause();
+                    } else {
+                        self.playhead_ms = self.to_timeline(t);
+                    }
+                } else if t >= self.play_duration_ms() {
                     self.playhead_ms = self.duration_ms();
                     self.pause();
                 } else {
@@ -674,7 +695,16 @@ impl EditorState {
             self.music_peaks.insert(f, Arc::new(p));
             ctx.request_repaint();
         }
-        self.export.poll(ctx);
+        if let Some(fin) = self.export.poll(ctx) {
+            match fin {
+                Ok(()) => self.show_toast("Export complete — click 'Export ready' in top bar"),
+                Err(e) if e == "Cancelled" => {
+                    self.export.dismiss_finished();
+                    self.show_toast("Export cancelled");
+                }
+                Err(e) => self.show_toast(format!("Export failed: {e}")),
+            }
+        }
         self.panel.poll(ctx);
         self.sync_loudness_analysis(ctx);
         self.take_caption_results();
@@ -981,6 +1011,105 @@ impl EditorState {
         });
         self.select(Sel::Caption(id));
         self.tab = Tab::Captions;
+    }
+
+    pub fn add_marker_at_playhead(&mut self) {
+        let time_ms = self.playhead_ms.clamp(0.0, self.duration_ms());
+        if self.project.scene.markers.iter().any(|m| (m.time_ms - time_ms).abs() < 250.0) {
+            self.show_toast("Marker already here — drag or right-click to edit");
+            return;
+        }
+        let id = self.new_id("marker");
+        let n = self.project.scene.markers.len() + 1;
+        let label = format!("Chapter {n}");
+        self.edit(|p| {
+            p.scene.markers.push(screencraft_core::project::TimelineMarker {
+                id,
+                time_ms,
+                label: label.clone(),
+                color: "#f59e0b".into(),
+            });
+        });
+        let total_sec = (time_ms / 1000.0).floor() as u64;
+        let m = total_sec / 60;
+        let s = total_sec % 60;
+        self.show_toast(format!("Added \"{label}\" at {m}:{s:02}"));
+    }
+
+    /// Ripple-trim the start of the enabled slice under `playhead_ms` to `playhead_ms` (`Q`).
+    pub fn ripple_trim_start(&mut self) {
+        if self.project.scene.slices.is_empty() {
+            return;
+        }
+        let (src, idx) = ops::out_to_src(&self.project.scene.slices, self.playhead_ms);
+        let Some(s) = self.project.scene.slices.get(idx).cloned() else {
+            return;
+        };
+        if s.disabled || s.freeze {
+            return;
+        }
+        let ns = src.clamp(s.source_start_ms, (s.source_end_ms - 200.0).max(s.source_start_ms));
+        if ns <= s.source_start_ms + 0.5 || s.source_end_ms - ns < 200.0 - 1e-6 {
+            return;
+        }
+        let id = s.id.clone();
+        let mut new_playhead = self.playhead_ms;
+        self.edit(|p| {
+            let Some(i) = p.scene.slices.iter().position(|x| x.id == id) else {
+                return;
+            };
+            let before = p.scene.slices.clone();
+            let old_s = p.scene.slices[i].source_start_ms;
+            let prev_joined = i > 0
+                && p.scene.slices[i - 1].disabled
+                && !p.scene.slices[i - 1].freeze
+                && (p.scene.slices[i - 1].source_end_ms - old_s).abs() < 1.0;
+            p.scene.slices[i].source_start_ms = ns;
+            if prev_joined {
+                p.scene.slices[i - 1].source_end_ms = ns;
+            }
+            ops::ripple_music(p, &before, &id);
+            new_playhead = p.scene.slices[..i].iter().map(ops::slice_len).sum();
+        });
+        self.seek(new_playhead);
+    }
+
+    /// Ripple-trim the end of the enabled slice under `playhead_ms` to `playhead_ms` (`W`).
+    pub fn ripple_trim_end(&mut self) {
+        if self.project.scene.slices.is_empty() {
+            return;
+        }
+        let (src, idx) = ops::out_to_src(&self.project.scene.slices, self.playhead_ms);
+        let Some(s) = self.project.scene.slices.get(idx).cloned() else {
+            return;
+        };
+        if s.disabled || s.freeze {
+            return;
+        }
+        let ne = src.clamp((s.source_start_ms + 200.0).min(s.source_end_ms), s.source_end_ms);
+        if ne >= s.source_end_ms - 0.5 || ne - s.source_start_ms < 200.0 - 1e-6 {
+            return;
+        }
+        let id = s.id.clone();
+        let mut new_playhead = self.playhead_ms;
+        self.edit(|p| {
+            let Some(i) = p.scene.slices.iter().position(|x| x.id == id) else {
+                return;
+            };
+            let before = p.scene.slices.clone();
+            let old_e = p.scene.slices[i].source_end_ms;
+            let next_joined = i + 1 < p.scene.slices.len()
+                && p.scene.slices[i + 1].disabled
+                && !p.scene.slices[i + 1].freeze
+                && (p.scene.slices[i + 1].source_start_ms - old_e).abs() < 1.0;
+            p.scene.slices[i].source_end_ms = ne;
+            if next_joined {
+                p.scene.slices[i + 1].source_start_ms = ne;
+            }
+            ops::ripple_music(p, &before, &id);
+            new_playhead = p.scene.slices[..=i].iter().map(ops::slice_len).sum();
+        });
+        self.seek(new_playhead);
     }
 
     /// Split at the playhead. Nothing selected: everything (clips, zooms, music) is cut.
@@ -1356,10 +1485,13 @@ impl EditorState {
             if !self.panel.space_held && t.elapsed() > Duration::from_millis(250) {
                 self.panel.space_held = true;
                 if !self.playing {
+                    self.rate = 1.0;
+                    self.shuttle_rate = 0.0;
                     self.play();
                 }
                 if self.playing {
                     self.rate = 2.0;
+                    self.shuttle_rate = 0.0;
                     self.audio_clock = false;
                     self.play_anchor = Some((Instant::now(), self.to_play(self.playhead_ms)));
                 }
@@ -1367,6 +1499,7 @@ impl EditorState {
             if space_up {
                 if self.panel.space_held {
                     self.rate = 1.0;
+                    self.shuttle_rate = 0.0;
                     self.play_anchor = Some((Instant::now(), self.to_play(self.playhead_ms)));
                     if !self.panel.space_was_playing {
                         self.pause();
@@ -1374,6 +1507,8 @@ impl EditorState {
                 } else if self.playing {
                     self.pause();
                 } else {
+                    self.rate = 1.0;
+                    self.shuttle_rate = 0.0;
                     self.play();
                 }
                 self.panel.space_since = None;
@@ -1390,17 +1525,66 @@ impl EditorState {
         if k(egui::Key::Z) {
             self.add_zoom_at_playhead();
         }
+        if k(egui::Key::M) {
+            self.add_marker_at_playhead();
+        }
         if pressed(egui::Key::D) && cmd {
             self.duplicate_selected();
         }
         if k(egui::Key::Q) {
+            self.ripple_trim_start();
+        }
+        if k(egui::Key::W) {
+            self.ripple_trim_end();
+        }
+        if k(egui::Key::Home) {
             self.pause();
             self.seek(0.0);
         }
-        if k(egui::Key::E) {
+        if k(egui::Key::End) {
             self.pause();
             let d = self.duration_ms();
             self.seek(d);
+        }
+        if k(egui::Key::L) {
+            let next = if !self.playing || self.rate <= 0.0 {
+                1.0
+            } else if self.rate < 1.5 {
+                2.0
+            } else {
+                4.0
+            };
+            self.shuttle_rate = next;
+            self.rate = next;
+            if !self.playing {
+                self.play();
+            } else {
+                self.play_anchor = Some((Instant::now(), self.to_play(self.playhead_ms)));
+                self.restart_audio();
+            }
+        }
+        if k(egui::Key::K) {
+            self.shuttle_rate = 0.0;
+            self.pause();
+        }
+        if k(egui::Key::J) {
+            let next = if !self.playing || self.rate >= 0.0 {
+                -1.0
+            } else if self.rate > -1.5 {
+                -2.0
+            } else {
+                -4.0
+            };
+            if self.playhead_ms > 0.0 {
+                self.shuttle_rate = next;
+                self.rate = next;
+                if !self.playing {
+                    self.play();
+                } else {
+                    self.play_anchor = Some((Instant::now(), self.to_play(self.playhead_ms)));
+                    self.restart_audio();
+                }
+            }
         }
         if k(egui::Key::A) || k(egui::Key::D) {
             let prev = pressed(egui::Key::A);
@@ -1464,7 +1648,7 @@ impl EditorState {
             self.duplicate_selected();
         }
         if cmd && pressed(egui::Key::E) {
-            self.export.open = true;
+            self.export.open_dialog();
         }
         if cmd && pressed(egui::Key::S) {
             self.save_now();
@@ -1743,6 +1927,28 @@ impl EditorState {
         dialogs::show(self, &ctx, prefs);
         dialogs::save_prompt(self, &ctx);
         dialogs::discard_prompt(self, &ctx);
+
+        if let Some((msg, since)) = self.toast.clone() {
+            if since.elapsed() < Duration::from_secs(4) {
+                egui::Area::new(egui::Id::new("editor-toast"))
+                    .order(egui::Order::Foreground)
+                    .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+                    .show(&ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(PANEL_2)
+                            .stroke(Stroke::new(1.0, ACCENT_2))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(14, 8))
+                            .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(msg).size(12.5).color(TEXT));
+                            });
+                    });
+                ctx.request_repaint_after(Duration::from_millis(200));
+            } else {
+                self.toast = None;
+            }
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -1769,7 +1975,34 @@ impl EditorState {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add_space(6.0);
                 if kit::primary(ui, Some("export"), "Export").clicked() {
-                    self.export.open = true;
+                    self.export.open_dialog();
+                }
+                if self.export.has_job() && !self.export.open {
+                    let pct = self.export.progress_pct();
+                    egui::Frame::new()
+                        .fill(PANEL_2)
+                        .stroke(Stroke::new(1.0, ACCENT))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if kit::pill(ui, None, "Cancel", false, true, false, Some(DANGER)).clicked() {
+                                self.export.cancel();
+                            }
+                            if kit::pill(ui, None, "Show", false, true, false, Some(ACCENT_2)).clicked() {
+                                self.export.open_dialog();
+                            }
+                            ui.label(egui::RichText::new(format!("Exporting {pct}%")).size(12.0).color(TEXT));
+                        });
+                } else if self.export.has_finished() && !self.export.open {
+                    let ok = self.export.finished_ok() == Some(true);
+                    let (lbl, col) = if ok { ("Export ready", OK) } else { ("Export failed", DANGER) };
+                    if kit::pill(ui, Some(if ok { "check" } else { "info" }), lbl, false, true, false, Some(col))
+                        .on_hover_text("View export result")
+                        .clicked()
+                    {
+                        self.export.open_dialog();
+                    }
                 }
                 let (label, tip) = if self.dirty { ("Save", "Save your edits to the project (Ctrl+S)") } else { ("Saved", "All edits are saved in the project") };
                 let r = kit::pill(ui, Some(if self.dirty { "download" } else { "check" }), label, false, false, false, None);
@@ -2043,6 +2276,8 @@ impl EditorState {
             if self.playing {
                 self.pause();
             } else {
+                self.rate = 1.0;
+                self.shuttle_rate = 0.0;
                 self.play();
             }
         }

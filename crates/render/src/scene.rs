@@ -50,6 +50,8 @@ pub struct CameraDraw {
     pub border_color: [f32; 4],
     /// How much of the other clip's camera picture to blend in (cross-dissolve).
     pub blend2: f32,
+    /// Color correction: [exposure, contrast, temperature, tint, saturation, sharpen, vignette].
+    pub color: [f32; 7],
 }
 
 #[derive(Clone, Debug)]
@@ -273,7 +275,34 @@ pub fn build_scene_in(p: &Project, track: &RenderTrack, i: usize, out: (u32, u32
     // camera box
     let cam = if has_cam && geo.ca > 0.01 {
         let other = track.other_alpha.get(i).copied().unwrap_or(0.0) as f32;
-        Some(CameraDraw { rect: geo.cr, alpha: geo.ca, radius: geo.rad, shadow: geo.shadow, border: geo.border, mirror: geo.mir, border_color: geo.bcol, blend2: if other > 0.003 { other.min(1.0) } else { 0.0 } })
+        let cur_idx = track.layout_cur_idx.get(i).copied().unwrap_or(-1);
+        let prev_idx = track.layout_prev_idx.get(i).copied().unwrap_or(-1);
+        let mix = track.layout_mix.get(i).copied().unwrap_or(1.0) as f32;
+        let mt = {
+            let m = mix.clamp(0.0, 1.0);
+            m * m * (3.0 - 2.0 * m)
+        };
+        let to_arr = |cc: &screencraft_core::project::CameraColorConfig| {
+            [cc.exposure, cc.contrast, cc.temperature, cc.tint, cc.saturation, cc.sharpen, cc.vignette]
+        };
+        let cur_col = to_arr(&layout::cam_settings(p, cur_idx).color);
+        let color = if mt >= 1.0 || prev_idx == cur_idx {
+            cur_col
+        } else {
+            let prev_col = to_arr(&layout::cam_settings(p, prev_idx).color);
+            std::array::from_fn(|k| prev_col[k] + (cur_col[k] - prev_col[k]) * mt)
+        };
+        Some(CameraDraw {
+            rect: geo.cr,
+            alpha: geo.ca,
+            radius: geo.rad,
+            shadow: geo.shadow,
+            border: geo.border,
+            mirror: geo.mir,
+            border_color: geo.bcol,
+            blend2: if other > 0.003 { other.min(1.0) } else { 0.0 },
+            color,
+        })
     } else {
         None
     };

@@ -42,6 +42,7 @@ struct Job {
 
 pub struct ExportState {
     pub open: bool,
+    pub minimized: bool,
     format: Format,
     codec: VideoCodec,
     resolution: u32,
@@ -61,6 +62,36 @@ impl ExportState {
             j.cancel.store(true, Ordering::Relaxed);
         }
     }
+
+    pub fn open_dialog(&mut self) {
+        self.open = true;
+        self.minimized = false;
+    }
+
+    pub fn has_job(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub fn has_finished(&self) -> bool {
+        self.finished.is_some()
+    }
+
+    pub fn progress_pct(&self) -> u32 {
+        self.job
+            .as_ref()
+            .map(|j| ((j.progress.load(Ordering::Relaxed) as f32 / 10.0).round() as u32).min(100))
+            .unwrap_or(0)
+    }
+
+    pub fn finished_ok(&self) -> Option<bool> {
+        self.finished.as_ref().map(|r| r.is_ok())
+    }
+
+    pub fn dismiss_finished(&mut self) {
+        self.finished = None;
+        self.minimized = false;
+        self.open = false;
+    }
 }
 
 pub fn default_codec() -> VideoCodec {
@@ -75,6 +106,7 @@ impl Default for ExportState {
     fn default() -> Self {
         Self {
             open: false,
+            minimized: false,
             format: Format::Mp4,
             codec: default_codec(),
             resolution: 1080,
@@ -99,16 +131,24 @@ impl ExportState {
         }
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) {
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<(), String>> {
         if let Some(job) = &self.job {
             let done = job.result.lock().unwrap().take();
             if let Some(r) = done {
+                let was_minimized = self.minimized;
                 self.finished = Some(r);
                 self.job = None;
+                if was_minimized {
+                    return self.finished.as_ref().map(|res| match res {
+                        Ok(_) => Ok(()),
+                        Err(e) => Err(e.clone()),
+                    });
+                }
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
+        None
     }
 
     pub fn busy(&self) -> bool {
@@ -167,11 +207,13 @@ fn dialog_btn(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
 }
 
 pub fn show(st: &mut EditorState, ctx: &egui::Context, prefs: &mut crate::prefs::Prefs) {
-    if !st.export.open && st.export.job.is_none() && st.export.finished.is_none() {
+    if !st.export.open {
         return;
     }
     let mut start: Option<PathBuf> = None;
+    let mut interchange_pick: Option<(PathBuf, bool)> = None;
     let mut cancel = false;
+    let mut minimize = false;
     let mut close = false;
     let (w_src, h_src) = screencraft_render::output_size(&st.project, st.export.resolution);
     let dur = st.play_duration_ms() / 1000.0;
@@ -197,6 +239,9 @@ pub fn show(st: &mut EditorState, ctx: &egui::Context, prefs: &mut crate::prefs:
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if dialog_btn(ui, "Cancel", false) {
                         cancel = true;
+                    }
+                    if dialog_btn(ui, "Continue Editing", false) {
+                        minimize = true;
                     }
                 });
                 return;
@@ -328,7 +373,34 @@ pub fn show(st: &mut EditorState, ctx: &egui::Context, prefs: &mut crate::prefs:
                 ui.painter().text(Pos2::new(rect.min.x + 14.0, y), Align2::LEFT_CENTER, k, kit::font(13.0), MUTED);
                 ui.painter().text(Pos2::new(rect.max.x - 14.0, y), Align2::RIGHT_CENTER, v, kit::font(13.0), TEXT);
             }
-            ui.add_space(20.0);
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Timeline Interchange").size(12.5).color(MUTED));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if kit::pill(ui, None, "Export OTIO (.otio)", false, true, false, None).clicked() {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_file_name(format!("{}.otio", st.project.name))
+                        .add_filter("OpenTimelineIO", &["otio"]);
+                    if let Some(d) = prefs.export_dir.clone().or_else(|| st.package.dir.parent().map(|d| d.to_path_buf())) {
+                        dlg = dlg.set_directory(d);
+                    }
+                    if let Some(path) = dlg.save_file() {
+                        interchange_pick = Some((path, true));
+                    }
+                }
+                if kit::pill(ui, None, "Export FCPXML (.fcpxml)", false, true, false, None).clicked() {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_file_name(format!("{}.fcpxml", st.project.name))
+                        .add_filter("Final Cut Pro XML", &["fcpxml"]);
+                    if let Some(d) = prefs.export_dir.clone().or_else(|| st.package.dir.parent().map(|d| d.to_path_buf())) {
+                        dlg = dlg.set_directory(d);
+                    }
+                    if let Some(path) = dlg.save_file() {
+                        interchange_pick = Some((path, false));
+                    }
+                }
+            });
+            ui.add_space(16.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if dialog_btn(ui, "Export", true) {
                     let ext = match ex.format {
@@ -350,8 +422,28 @@ pub fn show(st: &mut EditorState, ctx: &egui::Context, prefs: &mut crate::prefs:
             });
         });
 
+    if let Some((path, is_otio)) = interchange_pick {
+        prefs.export_dir = path.parent().map(Path::to_path_buf);
+        prefs.save();
+        let content = if is_otio {
+            screencraft_core::interchange::export_otio(&st.project)
+        } else {
+            screencraft_core::interchange::export_fcpxml(&st.project)
+        };
+        match std::fs::write(&path, content) {
+            Ok(()) => {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("timeline");
+                st.show_toast(format!("Exported {name}"));
+            }
+            Err(e) => st.error = Some(format!("Could not export timeline: {e}")),
+        }
+    }
     if let Some(path) = start {
         launch(st, ctx, path, prefs);
+    }
+    if minimize {
+        st.export.minimized = true;
+        st.export.open = false;
     }
     if cancel {
         if let Some(j) = &st.export.job {
@@ -361,6 +453,7 @@ pub fn show(st: &mut EditorState, ctx: &egui::Context, prefs: &mut crate::prefs:
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if st.export.job.is_none() {
             st.export.open = false;
+            st.export.minimized = false;
             st.export.finished = None;
         } else if let Some(j) = &st.export.job {
             j.cancel.store(true, Ordering::Relaxed);
@@ -473,5 +566,6 @@ fn launch(st: &mut EditorState, ctx: &egui::Context, path: PathBuf, prefs: &mut 
         ctx2.request_repaint();
     });
     st.export.job = Some(Job { progress, text, cancel, result });
-    st.export.open = false;
+    st.export.minimized = false;
+    st.export.open = true;
 }
