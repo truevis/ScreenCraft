@@ -47,6 +47,7 @@ fn record(vertical: bool, feed_size: (u32, u32)) -> (screencraft_core::project::
         camera: Some(CameraSpec { id: None, hub }),
         bitrate_kbps: Some(4000),
         hardware: HwPreference::Software,
+        guide: None,
     })
     .expect("start");
     std::thread::sleep(Duration::from_millis(1400));
@@ -111,6 +112,7 @@ fn can_append_to_camera_only_project() {
             camera: Some(CameraSpec { id: None, hub }),
             bitrate_kbps: Some(2000),
             hardware: HwPreference::Software,
+            guide: None,
         })
         .expect("start");
         std::thread::sleep(Duration::from_millis(800));

@@ -2036,6 +2036,15 @@ impl EditorState {
                 } else if self.dialogs.presets_open && self.dialogs.presets_anchor.is_none() {
                     self.dialogs.presets_anchor = Some(r.rect);
                 }
+                let guide_dir = self.package.dir.join("guide");
+                if guide_dir.join("guide.md").exists() {
+                    if kit::pill(ui, Some("file"), "Open Guide", false, false, false, None)
+                        .on_hover_text("Open the live Markdown guide folder")
+                        .clicked()
+                    {
+                        dialogs::reveal(&guide_dir.join("guide.md"));
+                    }
+                }
                 let r = kit::pill(ui, Some("file"), "Raw", false, false, false, None);
                 if r.clone().on_hover_text("Raw recording files").clicked() {
                     self.dialogs.raw = !self.dialogs.raw;

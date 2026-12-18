@@ -17,8 +17,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const BAR_W: f32 = 1056.0;
-pub const BAR_H: f32 = 76.0;
+pub const BAR_W: f32 = 760.0;
+pub const BAR_H: f32 = 128.0;
 
 /// Resolution choices: cap on the long side in px (0 = the display's native resolution).
 pub const RESOLUTIONS: [(u32, &str, &str); 5] = [
@@ -205,6 +205,7 @@ pub enum Action {
     PickArea,
     HoverWindow(Option<WindowInfo>),
     ShowCameraPreview,
+    ToggleGuideSettings,
 }
 
 pub struct Recorder {
@@ -418,6 +419,34 @@ impl Recorder {
             }
         };
         let package = Package::create_in(&prefs.recordings_dir, &stamp).map_err(|e| format!("cannot create the recording folder: {e}"))?;
+        let guide = if prefs.guide.enabled && self.mode != Mode::Camera {
+            let custom_base = match prefs.guide.output_dir_mode {
+                crate::prefs::GuideDirMode::InsidePackage => None,
+                crate::prefs::GuideDirMode::Custom => {
+                    Some(prefs.guide.custom_dir.clone().unwrap_or_else(crate::prefs::default_guide_custom_dir))
+                }
+            };
+            let output_dir = screencraft_engine::resolve_guide_dir(&package.dir, custom_base.as_deref(), &stamp);
+            let ai = if prefs.guide.ai_enabled {
+                crate::secrets::resolve_ai_api_key().map(|api_key| screencraft_engine::GuideAiOptions {
+                    api_key,
+                    base_url: prefs.guide.ai_base_url.clone(),
+                    model: prefs.guide.ai_model.clone(),
+                    vision: prefs.guide.ai_vision,
+                    language: prefs.guide.language.clone(),
+                })
+            } else {
+                None
+            };
+            Some(screencraft_engine::GuideOptions {
+                output_dir,
+                annotate_clicks: prefs.guide.annotate_clicks,
+                zoom_crop: prefs.guide.zoom_crop,
+                ai,
+            })
+        } else {
+            None
+        };
         Ok(RecordOptions {
             target,
             fps: prefs.fps,
@@ -429,6 +458,7 @@ impl Recorder {
             output: package,
             bitrate_kbps: None,
             hardware: HwPreference::Auto,
+            guide,
         })
     }
 
@@ -765,11 +795,26 @@ impl Recorder {
 
     fn draw_idle(&mut self, ui: &mut egui::Ui, bar: Rect, prefs: &mut Prefs) -> Action {
         let mut action = Action::None;
-        let cy = bar.center().y;
-        let mut x = bar.min.x + 12.0;
+        let row1_top = bar.min.y + 8.0;
+        let row1_ctrl_y = row1_top + 16.0;
+        let row1_cy = row1_ctrl_y + 17.0;
+        let row2_top = bar.min.y + 68.0;
+        let row2_ctrl_y = row2_top + 16.0;
+        let row2_cy = row2_ctrl_y + 17.0;
         let loading = self.live.any_loading(prefs);
-        // close
-        let close = Rect::from_center_size(Pos2::new(x + 15.0, cy), Vec2::splat(30.0));
+        let left0 = ui.max_rect().min.x;
+
+        let group_caption = |ui: &egui::Ui, x: f32, top: f32, text: &str| {
+            kit::spaced_text(ui, Pos2::new(x + 2.0, top), &text.to_uppercase(), 9.5, MUTED, 1.14);
+        };
+        let sep = |ui: &egui::Ui, x: &mut f32, cy: f32| {
+            ui.painter().line_segment([Pos2::new(*x + 0.5, cy - 16.0), Pos2::new(*x + 0.5, cy + 16.0)], Stroke::new(1.0, LINE_2));
+            *x += 9.0;
+        };
+
+        // ================= ROW 1: Close | Capture | Inputs =================
+        let mut x = bar.min.x + 10.0;
+        let close = Rect::from_center_size(Pos2::new(x + 15.0, row1_cy), Vec2::splat(30.0));
         {
             let resp = ui.interact(close, ui.id().with("close"), Sense::click());
             let hov = resp.hovered();
@@ -784,22 +829,14 @@ impl Recorder {
                 action = Action::Quit;
             }
         }
-        x += 30.0 + 10.0;
-        let sep = |ui: &egui::Ui, x: &mut f32| {
-            ui.painter().line_segment([Pos2::new(*x + 0.5, cy - 20.0), Pos2::new(*x + 0.5, cy + 20.0)], Stroke::new(1.0, LINE_2));
-            *x += 1.0 + 4.0 + 10.0 - 2.0;
-        };
-        sep(ui, &mut x);
+        x += 30.0 + 8.0;
+        sep(ui, &mut x, row1_cy);
 
         // ---- capture group
-        let cap_top = cy - 25.0;
-        let group_caption = |ui: &egui::Ui, x: f32, text: &str| {
-            kit::spaced_text(ui, Pos2::new(x + 2.0, cap_top), &text.to_uppercase(), 9.5, MUTED, 1.14);
-        };
-        group_caption(ui, x, "Capture");
-        let seg_y = cap_top + 17.0;
+        group_caption(ui, x, row1_top, "Capture");
+        let seg_y = row1_ctrl_y;
         let modes = [(Mode::Display, "Display", "monitor"), (Mode::Window, "Window", "window"), (Mode::Area, "Area", "area"), (Mode::Camera, "Camera", "camera")];
-        let widths: Vec<f32> = modes.iter().map(|(_, l, _)| 10.0 * 2.0 + 17.0 + 7.0 + kit::text_width(ui, l, 12.5) + 1.0).collect();
+        let widths: Vec<f32> = modes.iter().map(|(_, l, _)| 7.0 * 2.0 + 17.0 + 5.0 + kit::text_width(ui, l, 12.5) + 1.0).collect();
         let seg_w: f32 = widths.iter().sum();
         let seg = Rect::from_min_size(Pos2::new(x, seg_y), Vec2::new(seg_w, 34.0));
         let mut mx = x;
@@ -816,8 +853,8 @@ impl Recorder {
                 ui.painter().rect_filled(r.shrink(1.0), cr, Color32::from_white_alpha(13));
             }
             let fg = if on { Color32::WHITE } else { Color32::from_rgb(0xb9, 0xc3, 0xd6) };
-            icons::paint(ui, icon, Rect::from_center_size(Pos2::new(r.min.x + 10.0 + 8.5, cy_of(r)), Vec2::splat(17.0)), fg);
-            ui.painter().text(Pos2::new(r.min.x + 10.0 + 24.0, cy_of(r)), Align2::LEFT_CENTER, label, kit::font(12.5), fg);
+            icons::paint(ui, icon, Rect::from_center_size(Pos2::new(r.min.x + 7.0 + 8.5, cy_of(r)), Vec2::splat(17.0)), fg);
+            ui.painter().text(Pos2::new(r.min.x + 7.0 + 22.0, cy_of(r)), Align2::LEFT_CENTER, label, kit::font(12.5), fg);
             if i < last {
                 ui.painter().line_segment([Pos2::new(r.max.x - 0.5, r.min.y), Pos2::new(r.max.x - 0.5, r.max.y)], Stroke::new(1.0, LINE_2));
             }
@@ -833,22 +870,20 @@ impl Recorder {
             mx += widths[i];
         }
         ui.painter().rect_stroke(seg, CornerRadius::same(9), Stroke::new(1.0, LINE_2), StrokeKind::Inside);
-        x += seg_w + 10.0;
+        x += seg_w + 8.0;
         if let Some((m, r)) = clicked_mode {
             let left = (r.min.x - ui.max_rect().min.x).max(8.0);
             action = self.choose_mode(m, left, prefs);
         }
-        sep(ui, &mut x);
+        sep(ui, &mut x, row1_cy);
 
         // ---- inputs group
-        group_caption(ui, x, "Inputs");
-        let oy = seg_y;
+        group_caption(ui, x, row1_top, "Inputs");
         let cam_label = if prefs.camera { if prefs.camera_label.is_empty() { "Camera".to_string() } else { prefs.camera_label.clone() } } else { "No camera".to_string() };
         let mic_label = if prefs.microphone { if prefs.microphone_name.is_empty() { "Microphone".to_string() } else { prefs.microphone_name.clone() } } else { "No microphone".to_string() };
         let sys_label = if prefs.system_audio { "System audio" } else { "No system audio" };
         let (mic_level, sys_level) = self.live.levels();
         let cam_tex = self.live.camera_texture();
-        let left0 = ui.max_rect().min.x;
         let opts: [(&str, String, bool, MenuKind, f32, bool, Option<egui::TextureId>); 3] = [
             ("camera", cam_label, prefs.camera, MenuKind::Camera, 0.0, self.live.loading(crate::live::Input::Camera, prefs), cam_tex),
             ("mic", mic_label, prefs.microphone, MenuKind::Mic, mic_level, self.live.loading(crate::live::Input::Mic, prefs), None),
@@ -860,31 +895,35 @@ impl Recorder {
             if self.mode == Mode::Camera && kind == MenuKind::Sys {
                 continue;
             }
-            let (r, resp) = opt_button(ui, Pos2::new(x, oy), icon, &label, on, 108.0, level, is_loading, tex);
+            let (r, resp) = opt_button(ui, Pos2::new(x, row1_ctrl_y), icon, &label, on, 88.0, level, is_loading, tex);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !is_loading {
                 toggled = Some((kind, (r.min.x - left0).clamp(8.0, (bar.width() - 320.0).max(8.0))));
             }
-            x += r.width() + 6.0;
+            x += r.width() + 4.0;
         }
-        x += 4.0;
         if let Some((kind, left)) = toggled {
             self.click_input(kind, left, prefs);
         }
-        sep(ui, &mut x);
+        let row1_end_x = x + 6.0;
 
-        // ---- output group
-        group_caption(ui, x, "Output");
+        // Horizontal divider between Row 1 and Row 2
+        let div_y = bar.min.y + 62.0;
+        ui.painter().line_segment([Pos2::new(bar.min.x + 12.0, div_y), Pos2::new(bar.max.x - 12.0, div_y)], Stroke::new(1.0, LINE_2));
+
+        // ================= ROW 2: Output | Auto zoom | Guide | Projects | Record =================
+        let mut x2 = bar.min.x + 10.0;
+        group_caption(ui, x2, row2_top, "Output");
         let res = RESOLUTIONS.iter().find(|r| r.0 == prefs.max_long_side).unwrap_or(&RESOLUTIONS[0]);
         let qual = format!("{} · {} fps", res.2, prefs.fps);
-        let (r, resp) = opt_button_chev(ui, Pos2::new(x, oy), "chart", &qual, 138.0);
+        let (r, resp) = opt_button_chev(ui, Pos2::new(x2, row2_ctrl_y), "chart", &qual, 116.0);
         if resp.on_hover_text("Resolution & frame rate").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             let items = self.quality_items(prefs);
             self.toggle_menu(MenuKind::Quality, items, (r.min.x - left0).clamp(8.0, (bar.width() - 320.0).max(8.0)));
         }
-        x += r.width() + 6.0;
+        x2 += r.width() + 4.0;
         if matches!(self.mode, Mode::Area | Mode::Camera) {
             let tip = if self.mode == Mode::Camera { "Record vertically (9:16), like a phone video" } else { "Keep the area 9:16 while you draw it" };
-            let (r, resp) = toggle_chip(ui, Pos2::new(x, oy), "9:16", prefs.vertical);
+            let (r, resp) = toggle_chip(ui, Pos2::new(x2, row2_ctrl_y), "9:16", prefs.vertical);
             if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 prefs.vertical = !prefs.vertical;
                 prefs.save();
@@ -893,50 +932,62 @@ impl Recorder {
                     self.area = None;
                 }
             }
-            x += r.width() + 6.0;
+            x2 += r.width() + 5.0;
         }
         if self.mode != Mode::Camera {
-            sep(ui, &mut x);
-            group_caption(ui, x, "Auto zoom");
-            let (zr, picked) = auto_zoom_switch(ui, Pos2::new(x, oy), prefs.auto_zoom);
+            sep(ui, &mut x2, row2_cy);
+            group_caption(ui, x2, row2_top, "Auto zoom");
+            let (zr, picked) = auto_zoom_switch(ui, Pos2::new(x2, row2_ctrl_y), prefs.auto_zoom);
             if let Some(level) = picked {
                 prefs.auto_zoom = level;
                 prefs.save();
             }
-            x += zr.width() + 8.0;
+            x2 += zr.width() + 6.0;
+            let (gr, gresp) = toggle_chip(ui, Pos2::new(x2, row2_ctrl_y), "Guide", prefs.guide.enabled);
+            let gresp = gresp
+                .on_hover_text("Live Markdown guide settings (right-click to toggle)")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if gresp.secondary_clicked() {
+                prefs.guide.enabled = !prefs.guide.enabled;
+                prefs.save();
+            } else if gresp.clicked() {
+                action = Action::ToggleGuideSettings;
+            }
+            x2 += gr.width() + 6.0;
         }
-        let (r, resp) = opt_button_icon_right(ui, Pos2::new(x, oy), "Projects", "folder");
+        let (r, resp) = opt_button_icon_right(ui, Pos2::new(x2, row2_ctrl_y), "Projects", "folder");
         if resp.on_hover_text("Open projects").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             let items = self.folder_items(prefs);
             self.toggle_menu(MenuKind::Folder, items, (r.min.x - left0).clamp(8.0, (bar.width() - 320.0).max(8.0)));
         }
 
-        // ---- record
-        let rec_w = 16.0 * 2.0 + 14.0 + 9.0 + kit::text_width(ui, "Record", 13.5);
-        let needed_w = (r.max.x - bar.min.x) + 14.0 + rec_w + 12.0;
+        // ---- record (right-aligned on Row 2)
+        let rec_w = 12.0 * 2.0 + 14.0 + 7.0 + kit::text_width(ui, "Record", 13.5);
+        let row2_needed = (r.max.x - bar.min.x) + 12.0 + rec_w + 10.0;
+        let needed_w = (row1_end_x - bar.min.x).max(row2_needed);
         if self.idle_w.map(|w| (w - needed_w).abs() > 0.5).unwrap_or(true) {
             self.idle_w = Some(needed_w);
             ui.ctx().request_repaint();
         }
-        let rec_x = (bar.max.x - 12.0 - rec_w).max(r.max.x + 14.0);
-        let rec = Rect::from_min_size(Pos2::new(rec_x, cy - 23.0), Vec2::new(rec_w, 46.0));
+        let rec_x = (bar.max.x - 10.0 - rec_w).max(r.max.x + 12.0);
+        let rec = Rect::from_min_size(Pos2::new(rec_x, row2_cy - 19.0), Vec2::new(rec_w, 38.0));
         let resp = ui.interact(rec, ui.id().with("rec"), if loading { Sense::hover() } else { Sense::click() });
         let hov = resp.hovered() && !loading;
         let col = if hov { ACCENT_2 } else { ACCENT };
         ui.painter().rect_filled(rec, CornerRadius::same(10), if loading { alpha(col, 0.5) } else { col });
         ui.painter().rect_stroke(rec, CornerRadius::same(10), Stroke::new(1.0, Color32::from_white_alpha(46)), StrokeKind::Inside);
         // the logo's four corner marks
-        let marks = Rect::from_min_max(Pos2::new(rec.min.x + 6.0, rec.min.y + 8.0), Pos2::new(rec.max.x - 6.0, rec.max.y - 8.0));
+        let marks = Rect::from_min_max(Pos2::new(rec.min.x + 6.0, rec.min.y + 6.0), Pos2::new(rec.max.x - 6.0, rec.max.y - 6.0));
         let mc = Color32::from_white_alpha(178);
         let l = 7.0;
         for (corner, dx, dy) in [(marks.left_top(), 1.0, 1.0), (marks.right_top(), -1.0, 1.0), (marks.left_bottom(), 1.0, -1.0), (marks.right_bottom(), -1.0, -1.0)] {
             ui.painter().line_segment([corner, corner + Vec2::new(l * dx, 0.0)], Stroke::new(1.0, mc));
             ui.painter().line_segment([corner, corner + Vec2::new(0.0, l * dy)], Stroke::new(1.0, mc));
         }
-        let dot = Pos2::new(rec.min.x + 16.0 + 7.0, rec.center().y);
+        let dot = Pos2::new(rec.min.x + 12.0 + 7.0, rec.center().y);
         ui.painter().circle_filled(dot, 10.0, Color32::from_white_alpha(71));
         ui.painter().circle_filled(dot, 7.0, Color32::WHITE);
-        ui.painter().text(Pos2::new(rec.min.x + 16.0 + 14.0 + 9.0, rec.center().y), Align2::LEFT_CENTER, "Record", kit::font(13.5), Color32::WHITE);
+        ui.painter().text(Pos2::new(rec.min.x + 12.0 + 14.0 + 7.0, rec.center().y), Align2::LEFT_CENTER, "Record", kit::font(13.5), Color32::WHITE);
         let tip = if prefs.global_hotkey { "Start recording (Ctrl+Shift+R)" } else { "Start recording" };
         if resp.on_hover_text(tip).on_hover_cursor(if loading { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::PointingHand }).clicked() && !loading {
             action = Action::Record;
@@ -1480,6 +1531,7 @@ mod tests {
         let prefs = Prefs::default();
         let mut rec = Recorder::new(&ctx, &prefs);
         assert_eq!(rec.window_size(1920.0, false).y, BAR_H);
+        assert!(BAR_W <= 900.0, "idle toolbar width {BAR_W} should fit 1080p even at 200% DPI");
         rec.menu = Some(rec.menu_for_dev(MenuKind::Folder, &prefs));
         assert_eq!(rec.window_size(1920.0, false).y, BAR_H);
         assert_eq!(rec.window_size(1920.0, true).y, BAR_H);

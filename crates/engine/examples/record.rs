@@ -25,6 +25,7 @@ fn main() {
         camera: None,
         bitrate_kbps: None,
         hardware: HwPreference::Auto,
+        guide: None,
     })
     .expect("start");
     println!("capturing {}x{} with {}", rec.info().width, rec.info().height, rec.encoder());

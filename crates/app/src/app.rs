@@ -59,6 +59,11 @@ pub struct App {
     cam_preview_anchor: Option<Pos2>,
     /// Last applied geometry for the recorder bar's floating menu viewport.
     applied_menu_rect: Option<(u64, Pos2, Vec2)>,
+    /// Guide settings window state (API key stays in Windows Credential Manager, never in Prefs).
+    guide_settings_open: bool,
+    guide_key_input: String,
+    guide_new_model: String,
+    guide_key_status: Option<(String, bool)>,
 }
 
 #[derive(Clone)]
@@ -261,6 +266,10 @@ impl App {
             cam_preview_hidden: false,
             cam_preview_anchor: None,
             applied_menu_rect: None,
+            guide_settings_open: false,
+            guide_key_input: String::new(),
+            guide_new_model: String::new(),
+            guide_key_status: None,
             fresh: Vec::new(),
             quit: false,
             quit_pending: false,
@@ -580,7 +589,223 @@ impl App {
                 self.cam_preview_hidden = false;
                 self.cam_preview_anchor = None;
             }
+            Action::ToggleGuideSettings => {
+                self.guide_settings_open = !self.guide_settings_open;
+                self.guide_key_status = None;
+            }
         }
+    }
+
+    fn draw_guide_settings(&mut self, ctx: &egui::Context) {
+        if !self.guide_settings_open {
+            return;
+        }
+        let builder = ViewportBuilder::default()
+            .with_title("Guide Settings")
+            .with_inner_size([480.0, 520.0])
+            .with_min_inner_size([420.0, 440.0])
+            .with_resizable(true);
+        let mut open = self.guide_settings_open;
+        let mut changed = false;
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("sc-guide-settings"), builder, |ui, _| {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                open = false;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::same(18)))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.label(egui::RichText::new("Live Markdown Guide").size(16.0).strong().color(Color32::WHITE));
+                        ui.label(
+                            egui::RichText::new("Saves only guide.md and screenshots/step-NNN.png while recording. Records clicks, shortcuts, and typed text anywhere.")
+                                .size(11.5)
+                                .color(crate::theme::MUTED),
+                        );
+                        ui.add_space(10.0);
+
+                        if ui.checkbox(&mut self.prefs.guide.enabled, "Enable live Markdown guide").changed() {
+                            changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut self.prefs.guide.annotate_clicks, "Annotate clicks").changed() {
+                                changed = true;
+                            }
+                            if ui.checkbox(&mut self.prefs.guide.zoom_crop, "Zoom crop").changed() {
+                                changed = true;
+                            }
+                        });
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Output Folder").size(13.0).strong().color(Color32::WHITE));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .radio_value(
+                                    &mut self.prefs.guide.output_dir_mode,
+                                    crate::prefs::GuideDirMode::InsidePackage,
+                                    "Inside recording folder (default)",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if ui
+                                .radio_value(
+                                    &mut self.prefs.guide.output_dir_mode,
+                                    crate::prefs::GuideDirMode::Custom,
+                                    "Custom folder",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        if self.prefs.guide.output_dir_mode == crate::prefs::GuideDirMode::Custom {
+                            let cur = self
+                                .prefs
+                                .guide
+                                .custom_dir
+                                .clone()
+                                .unwrap_or_else(crate::prefs::default_guide_custom_dir);
+                            ui.horizontal(|ui| {
+                                let mut s = cur.to_string_lossy().into_owned();
+                                if ui.add(egui::TextEdit::singleline(&mut s).desired_width(310.0)).changed() {
+                                    self.prefs.guide.custom_dir = Some(std::path::PathBuf::from(s));
+                                    changed = true;
+                                }
+                                if ui.button("Browse…").clicked() {
+                                    if let Some(dir) = rfd::FileDialog::new().set_directory(&cur).pick_folder() {
+                                        self.prefs.guide.custom_dir = Some(dir);
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new("Each recording creates a Guide <timestamp> subfolder.")
+                                    .size(11.0)
+                                    .color(crate::theme::MUTED),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Saved to <recording>.screencraft\\guide\\guide.md")
+                                    .size(11.0)
+                                    .color(crate::theme::MUTED),
+                            );
+                        }
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("AI Descriptions (Optional, BYOK)").size(13.0).strong().color(Color32::WHITE));
+                        if ui.checkbox(&mut self.prefs.guide.ai_enabled, "Use AI descriptions (OpenRouter / OpenAI-compatible)").changed() {
+                            changed = true;
+                        }
+                        if ui.checkbox(&mut self.prefs.guide.ai_vision, "Vision mode (attach downscaled screenshot crop)").changed() {
+                            changed = true;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("OpenRouter / API Key (stored in Windows Credential Manager)").size(11.5).color(crate::theme::MUTED));
+                        let stored = crate::secrets::has_stored_ai_key();
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.guide_key_input)
+                                    .password(true)
+                                    .hint_text("sk-or-v1-…")
+                                    .desired_width(275.0),
+                            );
+                            if ui.button("Save key").clicked() {
+                                match crate::secrets::save_ai_api_key(&self.guide_key_input) {
+                                    Ok(()) => {
+                                        self.guide_key_input.clear();
+                                        self.guide_key_status = Some(("Saved securely".into(), true));
+                                    }
+                                    Err(e) => {
+                                        self.guide_key_status = Some((e, false));
+                                    }
+                                }
+                            }
+                            if stored && ui.button("Clear key").clicked() {
+                                match crate::secrets::clear_ai_api_key() {
+                                    Ok(()) => self.guide_key_status = Some(("Key cleared".into(), true)),
+                                    Err(e) => self.guide_key_status = Some((e, false)),
+                                }
+                            }
+                        });
+                        if let Some((msg, ok)) = &self.guide_key_status {
+                            let col = if *ok { Color32::from_rgb(0x6b, 0xd9, 0x8b) } else { crate::theme::DANGER };
+                            ui.label(egui::RichText::new(msg).size(11.0).color(col));
+                        } else if stored {
+                            ui.label(egui::RichText::new("Saved securely in Windows Credential Manager").size(11.0).color(Color32::from_rgb(0x6b, 0xd9, 0x8b)));
+                        } else if std::env::var("OPENROUTER_API_KEY").ok().filter(|s| !s.trim().is_empty()).is_some()
+                            || std::env::var("OPENAI_API_KEY").ok().filter(|s| !s.trim().is_empty()).is_some()
+                        {
+                            ui.label(egui::RichText::new("Using API key from environment variable").size(11.0).color(crate::theme::MUTED));
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Base URL").size(11.5).color(crate::theme::MUTED));
+                        if ui.add(egui::TextEdit::singleline(&mut self.prefs.guide.ai_base_url).desired_width(420.0)).changed() {
+                            changed = true;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Model").size(11.5).color(crate::theme::MUTED));
+                        let mut to_remove: Option<String> = None;
+                        let current_model = self.prefs.guide.ai_model.clone();
+                        let models_snapshot = self.prefs.guide.ai_models.clone();
+                        egui::ComboBox::from_id_salt("guide_ai_model_combo")
+                            .width(340.0)
+                            .selected_text(&current_model)
+                            .show_ui(ui, |ui| {
+                                for m in &models_snapshot {
+                                    ui.horizontal(|ui| {
+                                        if ui.selectable_label(&self.prefs.guide.ai_model == m, m).clicked() {
+                                            self.prefs.guide.ai_model = m.clone();
+                                            changed = true;
+                                        }
+                                        if ui.small_button("×").on_hover_text("Delete model").clicked() {
+                                            to_remove = Some(m.clone());
+                                        }
+                                    });
+                                }
+                            });
+                        if let Some(m) = to_remove {
+                            self.prefs.guide.remove_model(&m);
+                            changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.guide_new_model)
+                                    .hint_text("Add model ID (e.g. openai/gpt-4o)")
+                                    .desired_width(290.0),
+                            );
+                            if ui.button("+ Add model").clicked() && self.prefs.guide.add_model(&self.guide_new_model) {
+                                self.guide_new_model.clear();
+                                changed = true;
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Output Language").size(11.5).color(crate::theme::MUTED));
+                        if ui.add(egui::TextEdit::singleline(&mut self.prefs.guide.language).desired_width(220.0)).changed() {
+                            changed = true;
+                        }
+
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Close").clicked() {
+                                open = false;
+                            }
+                        });
+                    });
+                });
+        });
+        if changed {
+            self.prefs.save();
+        }
+        self.guide_settings_open = open;
     }
 
     /// Where the idle bar of size `want` goes: back where the user last left it when that spot is
@@ -1074,6 +1299,7 @@ impl App {
         let a = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.rec.show(ui, &mut self.prefs, false)).inner;
         self.handle_action(&ctx, a);
         self.draw_bar_menu(&ctx, ui);
+        self.draw_guide_settings(&ctx);
 
         if ctx.input(|i| (i.modifiers.alt && i.key_pressed(egui::Key::F4)) || i.viewport().close_requested()) {
             if self.editors.iter().any(|e| e.ed.dirty) {

@@ -13,6 +13,7 @@ pub mod live;
 pub mod music;
 pub mod prefs;
 pub mod recorder;
+pub mod secrets;
 pub mod srt;
 pub mod whisper;
 pub mod theme;

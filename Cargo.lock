@@ -4344,6 +4344,7 @@ dependencies = [
  "screencraft-render",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -4402,6 +4403,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs",
  "gif 0.13.3",
+ "png 0.17.16",
  "screencraft-audio",
  "screencraft-capture",
  "screencraft-core",
@@ -4411,6 +4413,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "whisper-rs",
+ "windows",
 ]
 
 [[package]]

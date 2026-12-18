@@ -12,6 +12,95 @@ pub enum AutoZoomLevel {
     Normal,
 }
 
+pub const DEFAULT_AI_BASE_URL: &str = "https://openrouter.ai/api/v1";
+pub const DEFAULT_AI_MODEL: &str = "google/gemini-helium";
+pub const DEFAULT_AI_MODELS: &[&str] = &[
+    "google/gemini-helium",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3.1-flash-lite",
+    "openai/gpt-4o-mini",
+];
+
+pub fn default_ai_models() -> Vec<String> {
+    DEFAULT_AI_MODELS.iter().map(|s| s.to_string()).collect()
+}
+
+pub fn default_guide_custom_dir() -> PathBuf {
+    dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ScreenCraft Guides")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum GuideDirMode {
+    #[default]
+    InsidePackage,
+    Custom,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuidePrefs {
+    pub enabled: bool,
+    pub output_dir_mode: GuideDirMode,
+    pub custom_dir: Option<PathBuf>,
+    pub annotate_clicks: bool,
+    pub zoom_crop: bool,
+    pub ai_enabled: bool,
+    pub ai_base_url: String,
+    pub ai_model: String,
+    pub ai_models: Vec<String>,
+    pub ai_vision: bool,
+    pub language: String,
+}
+
+impl Default for GuidePrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            output_dir_mode: GuideDirMode::InsidePackage,
+            custom_dir: None,
+            annotate_clicks: true,
+            zoom_crop: false,
+            ai_enabled: false,
+            ai_base_url: DEFAULT_AI_BASE_URL.into(),
+            ai_model: DEFAULT_AI_MODEL.into(),
+            ai_models: default_ai_models(),
+            ai_vision: false,
+            language: "English".into(),
+        }
+    }
+}
+
+impl GuidePrefs {
+    /// Add a model ID to the saved list (deduplicating) and select it.
+    pub fn add_model(&mut self, raw: &str) -> bool {
+        let model = raw.trim();
+        if model.is_empty() {
+            return false;
+        }
+        if !self.ai_models.iter().any(|m| m == model) {
+            self.ai_models.push(model.to_string());
+        }
+        self.ai_model = model.to_string();
+        true
+    }
+
+    /// Delete a model ID from the saved list, falling back to the next remaining model
+    /// or re-seeding defaults if the list becomes empty.
+    pub fn remove_model(&mut self, model: &str) {
+        self.ai_models.retain(|m| m != model);
+        if self.ai_models.is_empty() {
+            self.ai_models = default_ai_models();
+            self.ai_model = DEFAULT_AI_MODEL.into();
+        } else if !self.ai_models.iter().any(|m| m == &self.ai_model) {
+            self.ai_model = self.ai_models[0].clone();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -35,6 +124,7 @@ pub struct Prefs {
     pub bar_anchor: Option<[f32; 2]>,
     pub global_hotkey: bool,
     pub auto_zoom: AutoZoomLevel,
+    pub guide: GuidePrefs,
 }
 
 impl Default for Prefs {
@@ -57,6 +147,7 @@ impl Default for Prefs {
             bar_anchor: None,
             global_hotkey: true,
             auto_zoom: AutoZoomLevel::Normal,
+            guide: GuidePrefs::default(),
         }
     }
 }
@@ -92,5 +183,57 @@ impl Prefs {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_json_loads_with_default_guide_prefs() {
+        let raw = r#"{"fps": 60, "system_audio": false}"#;
+        let p: Prefs = serde_json::from_str(raw).unwrap();
+        assert_eq!(p.fps, 60);
+        assert!(!p.guide.enabled);
+        assert!(!p.guide.ai_enabled);
+        assert_eq!(p.guide.ai_model, DEFAULT_AI_MODEL);
+        assert_eq!(p.guide.ai_models, default_ai_models());
+        assert_eq!(p.guide.output_dir_mode, GuideDirMode::InsidePackage);
+
+        let serialized = serde_json::to_string(&p).unwrap();
+        assert!(!serialized.contains("ai_api_key"));
+    }
+
+    #[test]
+    fn model_list_add_select_and_delete_persist() {
+        let mut g = GuidePrefs::default();
+        assert!(g.add_model("anthropic/claude-sonnet-4"));
+        assert_eq!(g.ai_model, "anthropic/claude-sonnet-4");
+        assert!(g.ai_models.contains(&"anthropic/claude-sonnet-4".to_string()));
+        // Duplicate add doesn't duplicate entry
+        let len_before = g.ai_models.len();
+        assert!(g.add_model("anthropic/claude-sonnet-4"));
+        assert_eq!(g.ai_models.len(), len_before);
+
+        // Removing the selected model falls back to another remaining model
+        g.remove_model("anthropic/claude-sonnet-4");
+        assert!(!g.ai_models.contains(&"anthropic/claude-sonnet-4".to_string()));
+        assert_eq!(g.ai_model, g.ai_models[0]);
+
+        // Removing every model re-seeds defaults cleanly
+        let snapshot = g.ai_models.clone();
+        for m in snapshot {
+            g.remove_model(&m);
+        }
+        assert_eq!(g.ai_models, default_ai_models());
+        assert_eq!(g.ai_model, DEFAULT_AI_MODEL);
+
+        // Round-trip serialization preserves selection and custom list
+        g.add_model("x-ai/grok-4-fast");
+        let json = serde_json::to_string(&g).unwrap();
+        let reloaded: GuidePrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.ai_model, "x-ai/grok-4-fast");
+        assert!(reloaded.ai_models.contains(&"x-ai/grok-4-fast".to_string()));
     }
 }

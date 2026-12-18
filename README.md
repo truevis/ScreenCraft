@@ -117,6 +117,7 @@ Intel + NVIDIA graphics and high-DPI displays.
   - **Webcam chroma key (green screen):** GPU BT.709 Cb/Cr chroma key with green/blue presets, similarity, smoothness, and spill suppression in the Camera tab.
   - **Annotation loop animations:** `None` / `Pulse` / `Float` continuous loop motion for callouts, arrows, text, and images in the Annotate tab.
   - **Hardware HEVC (H.265) MP4 export:** hardware-accelerated HEVC encoding via Windows Media Foundation (`hvc1` / `hvcC`) when supported by your GPU/driver.
+- **Optional live Markdown guide & OpenRouter AI descriptions:** toggle **Guide** on the recorder bar (off by default) to write `guide.md` and annotated PNG screenshots (`screenshots/step-NNN.png`) in real time while recording clicks, shortcuts, and typed text. Optionally enable BYOK AI step descriptions via OpenRouter (`google/gemini-helium` default, editable model list) or any OpenAI-compatible endpoint, with the API key stored securely in Windows Credential Manager.
 - The built-in update check is removed.
 
 **Build tooling**

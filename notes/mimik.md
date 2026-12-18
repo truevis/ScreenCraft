@@ -112,6 +112,8 @@ Using the standard OpenAI-compatible Chat Completions API supports all of the fo
 
 ### Recommended OpenRouter Models
 
+These presets seed the editable **Model** drop-down list on first run; the user's selected model and any added or deleted models are saved locally in `settings.json`.
+
 | Model ID | Best For | Notes |
 |---|---|---|
 | **`google/gemini-helium`** | Best all-round default (text + vision) | Fast, multimodal, strong instruction quality, low latency, ~1M context window (`$1.50` / `$7.50` per 1M input/output tokens). Great default for turning clicks, typed text, and optional screenshot crops into crisp steps. |
@@ -151,6 +153,7 @@ Add a `GuidePrefs` struct with `#[serde(default)]` so existing `settings.json` f
 - `ai_enabled: bool` (default `false`)
 - `ai_base_url: String` (default `"https://openrouter.ai/api/v1"`)
 - `ai_model: String` (default `"google/gemini-helium"`)
+- `ai_models: Vec<String>` (seeded on first run with `["google/gemini-helium", "google/gemini-3.5-flash-lite", "google/gemini-3.1-flash-lite", "openai/gpt-4o-mini"]`; persisted in `settings.json` as models are added or deleted)
 - `ai_vision: bool` (default `false`)
 - `language: String` (default `"English"`)
 
@@ -163,7 +166,7 @@ Add a `GuidePrefs` struct with `#[serde(default)]` so existing `settings.json` f
   - Output folder radio/dropdown: **Inside recording folder** *(default)* vs **Custom folder**.
   - When **Custom folder** is selected: a path field (defaulting to `%USERPROFILE%\Documents\ScreenCraft Guides` if unset) and a **Browse…** button opening the native Windows folder picker (`rfd::FileDialog::new().pick_folder()`), persisted to `GuidePrefs.custom_dir` in `settings.json`.
   - Click annotation/zoom options.
-  - Optional AI configuration (enabled toggle, masked key input + "Saved securely" indicator + **Clear key** button, base URL, model, vision opt-in, language).
+  - Optional AI configuration (enabled toggle, masked key input + "Saved securely" indicator + **Clear key** button, base URL, **Model** drop-down selector backed by `GuidePrefs.ai_models` and persisting `GuidePrefs.ai_model`—supports adding a new model ID and deleting any model from the list, falling back to the next remaining model or re-seeding defaults if empty—vision opt-in, language).
 
 ### Editor integration
 
@@ -216,7 +219,7 @@ Add a `GuidePrefs` struct with `#[serde(default)]` so existing `settings.json` f
    - **Markdown rendering & atomic writes:** verifies `guide.md` formatting (header, duration, step count, timestamps, escaped special characters in typed text, relative `screenshots/step-NNN.png` links), confirms `guide.md.tmp` is cleaned up, and confirms no `.mimik` or `steps.json` files are created.
    - **Screenshot annotation & zoom crop:** synthetic BGRA buffer + normalized click coordinates produce valid PNGs (`screenshots/step-001.png`), with click highlight ring pixels at the expected coordinates and bounded crop dimensions at screen edges/corners.
    - **Output folder resolution:** tests both `InsidePackage` (`<pkg>.screencraft\guide\`) and `Custom` (`<custom_dir>\Guide <timestamp>\`, with collision suffix if a folder already exists).
-   - **Prefs backward compatibility:** loading an existing `settings.json` without `guide` fields succeeds with `GuidePrefs::default()` (`enabled: false`, `ai_enabled: false`, and no `ai_api_key` field serialized).
+   - **Prefs backward compatibility & model list persistence:** loading an existing `settings.json` without `guide` fields succeeds with `GuidePrefs::default()` (`enabled: false`, `ai_enabled: false`, default `ai_models`, and no `ai_api_key` field serialized). Saving `ai_model`, adding a custom model to `ai_models`, and deleting models (including deleting the currently selected model or emptying the list) persist accurately.
 
 2. **Secure key storage tests (`crates/app/src/secrets.rs`)**
    - Round-trip save → read → overwrite → delete against Windows Credential Manager using a dedicated test target name (e.g., `ScreenCraft/TestOpenRouterApiKey`) so it never touches a real user key, with cleanup on drop.

@@ -359,6 +359,7 @@ impl McpServer {
             camera: camera_spec,
             bitrate_kbps: None,
             hardware: HwPreference::Auto,
+            guide: None,
         })?;
         let info = rec.info().clone();
         let encoder = rec.encoder().to_string();

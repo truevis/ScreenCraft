@@ -28,6 +28,7 @@ fn records_a_synthetic_screen_into_a_package() {
             camera: None,
             bitrate_kbps: Some(4000),
             hardware: screencraft_encode::HwPreference::Software,
+            guide: None,
         },
         Box::new(Synthetic { stop: Arc::new(AtomicBool::new(false)), thread: None }),
     )
@@ -80,6 +81,7 @@ fn pause_and_resume_excludes_paused_interval() {
             camera: None,
             bitrate_kbps: Some(4000),
             hardware: screencraft_encode::HwPreference::Software,
+            guide: None,
         },
         Box::new(Synthetic { stop: Arc::new(AtomicBool::new(false)), thread: None }),
     )
@@ -93,5 +95,45 @@ fn pause_and_resume_excludes_paused_interval() {
     // Total wall time is ~2000ms, active time is ~1200ms.
     assert!(done.duration_ms < 1650.0, "paused time was not excluded: duration {}", done.duration_ms);
     assert!(done.duration_ms > 800.0, "active time too short: duration {}", done.duration_ms);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn record_synthetic_with_guide() {
+    let dir = std::env::temp_dir().join(format!("sc-engine-guide-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let package = Package::open(dir.join("g.screencraft"));
+    let guide_dir = package.dir.join("guide");
+    let rec = Recording::start_with(
+        RecordOptions {
+            target: Target::Display(None),
+            fps: 30,
+            max_long_side: None,
+            system_audio: true,
+            microphone: false,
+            microphone_id: None,
+            output: package.clone(),
+            camera: None,
+            bitrate_kbps: Some(4000),
+            hardware: screencraft_encode::HwPreference::Software,
+            guide: Some(screencraft_engine::GuideOptions {
+                output_dir: guide_dir.clone(),
+                annotate_clicks: true,
+                zoom_crop: false,
+                ai: None,
+            }),
+        },
+        Box::new(Synthetic { stop: Arc::new(AtomicBool::new(false)), thread: None }),
+    )
+    .expect("start");
+    std::thread::sleep(Duration::from_millis(800));
+    let done = rec.stop().expect("stop");
+    assert!(done.frames >= 15, "frames {}", done.frames);
+    let project = package.load_project().unwrap();
+    let mut v = VideoSource::open(&package.screen_path(&project)).unwrap();
+    assert!(v.frame(2).is_ok());
+    assert!(guide_dir.join("guide.md").exists());
+    assert!(!guide_dir.join("steps.json").exists());
+    assert!(!guide_dir.join("guide.md.tmp").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

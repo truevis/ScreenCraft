@@ -3,6 +3,7 @@
 //! text caret is read from the focused thread's Win32 caret while typing. Positions
 //! are converted to the recorded display's logical coordinates (see `monitors.rs`).
 
+use super::LiveInputEvent;
 use crate::monitors::Display;
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use ::windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -14,6 +15,7 @@ use screencraft_core::input::{Button, CaretEvent, ClickEvent, CursorKind, InputL
 use screencraft_core::project::Rect;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -76,7 +78,81 @@ fn key_label(vk: u32, mods: u8) -> String {
 
 /// The keyboard hook is a plain function, so it reaches the active buffers here.
 static HOOK_TARGET: Mutex<Option<Arc<Mutex<Buffers>>>> = Mutex::new(None);
+static LIVE_TARGET: Mutex<Option<SyncSender<LiveInputEvent>>> = Mutex::new(None);
 static HELD: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+
+/// Translate a virtual key into Unicode characters using the foreground window's keyboard layout.
+fn translate_key_chars(vk: u32, scan_code: u32, mods: u8) -> Vec<char> {
+    let mut state = [0u8; 256];
+    if mods & 2 != 0 {
+        state[VK_SHIFT.0 as usize] = 0x80;
+    }
+    if mods & 4 != 0 {
+        state[VK_MENU.0 as usize] = 0x80;
+    }
+    if mods & 8 != 0 {
+        state[VK_CONTROL.0 as usize] = 0x80;
+    }
+    unsafe {
+        if (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 {
+            state[VK_CAPITAL.0 as usize] = 0x01;
+        }
+        let fg = GetForegroundWindow();
+        let tid = if fg != HWND::default() { GetWindowThreadProcessId(fg, None) } else { 0 };
+        let layout = GetKeyboardLayout(tid);
+        let mut buf = [0u16; 8];
+        // Flag 0x4 (Windows 10 1607+): do not modify kernel keyboard state (preserves dead keys).
+        let n = ToUnicodeEx(vk, scan_code, &state, &mut buf, 0x4, Some(layout));
+        if n > 0 {
+            let s = String::from_utf16_lossy(&buf[..n as usize]);
+            s.chars().filter(|c| !c.is_control()).collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn is_special_live_key(vk: u32) -> Option<&'static str> {
+    match VIRTUAL_KEY(vk as u16) {
+        VK_RETURN => Some("Return"),
+        VK_TAB => Some("Tab"),
+        VK_ESCAPE => Some("Esc"),
+        VK_DELETE => Some("Delete"),
+        VK_LEFT => Some("←"),
+        VK_RIGHT => Some("→"),
+        VK_UP => Some("↑"),
+        VK_DOWN => Some("↓"),
+        VK_HOME => Some("Home"),
+        VK_END => Some("End"),
+        VK_PRIOR => Some("Page Up"),
+        VK_NEXT => Some("Page Down"),
+        _ => None,
+    }
+}
+
+fn emit_live_key(info: &KBDLLHOOKSTRUCT, mods: u8, now: Instant) {
+    let Ok(live_guard) = LIVE_TARGET.try_lock() else { return };
+    let Some(tx) = live_guard.as_ref() else { return };
+    let vk = info.vkCode;
+    if VIRTUAL_KEY(vk as u16) == VK_BACK {
+        let _ = tx.try_send(LiveInputEvent::Backspace { at: now });
+        return;
+    }
+    if mods & (1 | 4 | 8) != 0 || is_special_live_key(vk).is_some() || (0x70..=0x7B).contains(&(vk as u16)) {
+        let label = key_label(vk, mods);
+        if !label.is_empty() {
+            let _ = tx.try_send(LiveInputEvent::Shortcut { at: now, mods, label });
+        }
+        return;
+    }
+    // Skip modifier-only keys
+    if key_code(vk).is_none() {
+        return;
+    }
+    for ch in translate_key_chars(vk, info.scanCode, mods) {
+        let _ = tx.try_send(LiveInputEvent::TypedChar { at: now, ch });
+    }
+}
 
 pub struct InputTracker {
     stop: Arc<AtomicBool>,
@@ -135,10 +211,17 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         if let Ok(mut held) = HELD.try_lock() {
             let held = held.get_or_insert_with(Default::default);
             if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                // held keys auto-repeat; only the first press counts
-                if held.insert(info.vkCode) {
-                    let mods = held_mods();
-                    // plain typing in a password box is dropped; shortcuts (ctrl/alt/win) are kept
+                // held keys auto-repeat; only the first press counts for InputLog
+                let first_press = held.insert(info.vkCode);
+                let now = Instant::now();
+                let mods = held_mods();
+                // Guide stream records ordinary typing anywhere (including password fields)
+                // and supports held-key repeat for Backspace/typing when live_tx is active.
+                if first_press || VIRTUAL_KEY(info.vkCode as u16) == VK_BACK {
+                    emit_live_key(info, mods, now);
+                }
+                if first_press {
+                    // plain typing in a password box is dropped from InputLog; shortcuts (ctrl/alt/win) are kept
                     let secret = mods & (1 | 4 | 8) == 0 && in_password_field();
                     if !secret {
                         if let Some(k) = key_code(info.vkCode) {
@@ -146,7 +229,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                                 if let Some(b) = target.as_ref() {
                                     let label = key_label(info.vkCode, mods);
                                     if let Ok(mut b) = b.try_lock() {
-                                        b.keys.push((Instant::now(), k, mods, label));
+                                        b.keys.push((now, k, mods, label));
                                     }
                                 }
                             }
@@ -225,7 +308,12 @@ fn caret() -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-fn poll_loop(stop: Arc<AtomicBool>, buffers: Arc<Mutex<Buffers>>, display: Display) {
+fn poll_loop(
+    stop: Arc<AtomicBool>,
+    buffers: Arc<Mutex<Buffers>>,
+    display: Display,
+    live_tx: Option<SyncSender<LiveInputEvent>>,
+) {
     let kinds = cursor_kinds();
     let mut last_pos = (i32::MIN, i32::MIN);
     let mut kind = CursorKind::Arrow;
@@ -251,10 +339,20 @@ fn poll_loop(stop: Arc<AtomicBool>, buffers: Arc<Mutex<Buffers>>, display: Displ
             if l != left {
                 left = l;
                 b.clicks.push((now, x, y, Button::Left, l));
+                if l {
+                    if let Some(tx) = live_tx.as_ref() {
+                        let _ = tx.try_send(LiveInputEvent::Click { at: now, x, y, button: Button::Left });
+                    }
+                }
             }
             if r != right {
                 right = r;
                 b.clicks.push((now, x, y, Button::Right, r));
+                if r {
+                    if let Some(tx) = live_tx.as_ref() {
+                        let _ = tx.try_send(LiveInputEvent::Click { at: now, x, y, button: Button::Right });
+                    }
+                }
             }
         }
         // while typing, follow the text caret (~16 Hz)
@@ -274,12 +372,22 @@ fn poll_loop(stop: Arc<AtomicBool>, buffers: Arc<Mutex<Buffers>>, display: Displ
 
 impl InputTracker {
     /// Start logging; positions are mapped through `display`'s coordinate space.
+    #[allow(dead_code)]
     pub fn start(display: Display) -> Self {
+        Self::start_with_live(display, None)
+    }
+
+    /// Start logging and optionally forward live events without blocking.
+    pub fn start_with_live(display: Display, live_tx: Option<SyncSender<LiveInputEvent>>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let buffers = Arc::new(Mutex::new(Buffers::default()));
         *HOOK_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some(buffers.clone());
+        *LIVE_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = live_tx.clone();
         let (s, b) = (stop.clone(), buffers.clone());
-        let poll = thread::Builder::new().name("screencraft-input".into()).spawn(move || poll_loop(s, b, display)).ok();
+        let poll = thread::Builder::new()
+            .name("screencraft-input".into())
+            .spawn(move || poll_loop(s, b, display, live_tx))
+            .ok();
         let (tx, rx) = std::sync::mpsc::channel();
         let hook = thread::Builder::new()
             .name("screencraft-keys".into())
@@ -302,6 +410,7 @@ impl InputTracker {
             let _ = t.join();
         }
         *HOOK_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LIVE_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let buf = std::mem::take(&mut *self.buffers.lock().unwrap_or_else(|e| e.into_inner()));
         let rel = |at: Instant| at.saturating_duration_since(zero).as_secs_f64() * 1000.0;
         InputLog {

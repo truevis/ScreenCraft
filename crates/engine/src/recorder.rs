@@ -41,6 +41,8 @@ pub struct RecordOptions {
     /// is intentionally high.
     pub bitrate_kbps: Option<u32>,
     pub hardware: HwPreference,
+    /// Optional live Markdown guide writer running simultaneously with the recording.
+    pub guide: Option<crate::guide::GuideOptions>,
 }
 
 impl RecordOptions {
@@ -103,6 +105,7 @@ enum Ctl {
 
 pub struct Recording {
     camera: Option<crate::camera_rec::CameraRecorder>,
+    guide: Option<crate::guide::GuideWriter>,
     capturer: Box<dyn Capturer>,
     audio: Option<AudioCapture>,
     tracker: Option<InputTracker>,
@@ -187,20 +190,69 @@ impl Recording {
             max_long_side: opts.max_long_side,
             system_audio: opts.system_audio,
         };
+        // Start optional live Markdown guide writer (screen recordings only).
+        let guide_writer = if !camera_only {
+            if let Some(gopts) = opts.guide.clone() {
+                let title = opts
+                    .output
+                    .dir
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Recording Guide".into());
+                match crate::guide::GuideWriter::start(gopts, title, Rect::default(), clock.epoch()) {
+                    Ok(w) => Some(w),
+                    Err(e) => {
+                        eprintln!("[screencraft] live guide unavailable: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let guide_frame_tx = guide_writer.as_ref().map(|w| w.sender());
+        let live_input_tx = guide_writer.as_ref().map(|w| {
+            let gtx = w.sender();
+            let (ltx, lrx) = std::sync::mpsc::sync_channel::<screencraft_capture::input::LiveInputEvent>(256);
+            let _ = std::thread::Builder::new()
+                .name("screencraft-guide-input".into())
+                .spawn(move || {
+                    while let Ok(ev) = lrx.recv() {
+                        if gtx.try_send(crate::guide::GuideMsg::Input(ev)).is_err() {
+                            // Drop if guide queue is full or shut down.
+                        }
+                    }
+                });
+            ltx
+        });
+
         // no cursor, clicks or keys to log when the camera is the picture
         let tracker = (!camera_only).then(|| {
-            InputTracker::start(match &opts.target {
-                Target::Display(d) => *d,
-                Target::Area { display, .. } => *display,
-                Target::Window(_) | Target::Camera { .. } => None,
-            })
+            InputTracker::start_with_live(
+                match &opts.target {
+                    Target::Display(d) => *d,
+                    Target::Area { display, .. } => *display,
+                    Target::Window(_) | Target::Camera { .. } => None,
+                },
+                live_input_tx,
+            )
         });
         let info = match capturer.start(&req, clock.clone(), std_tx) {
-            Ok(i) => i,
+            Ok(i) => {
+                if let Some(g) = &guide_writer {
+                    g.try_send(crate::guide::GuideMsg::SetBounds(i.bounds));
+                }
+                i
+            }
             Err(e) => {
                 // Drop the tracker's threads cleanly.
                 if let Some(t) = tracker {
                     let _ = t.finish(clock.epoch(), Rect::default());
+                }
+                if let Some(g) = guide_writer {
+                    g.finish(0.0);
                 }
                 return Err(e);
             }
@@ -281,7 +333,7 @@ impl Recording {
             std::thread::Builder::new()
                 .name("screencraft-record".into())
                 .spawn(move || {
-                    let r = worker_loop(cap_rx, audio_rx, ctl_rx, &exporter, tracks, fps, (cw, ch), stats, first);
+                    let r = worker_loop(cap_rx, audio_rx, ctl_rx, &exporter, tracks, fps, (cw, ch), stats, first, guide_frame_tx);
                     // Always finish the file: on success that writes the index; after a failure it
                     // either saves what was recorded or reports the encoder's real error.
                     let fin = exporter.finish();
@@ -307,6 +359,7 @@ impl Recording {
         });
         let mut rec = Self {
             camera,
+            guide: guide_writer,
             capturer,
             audio,
             tracker,
@@ -380,6 +433,9 @@ impl Recording {
         if let Some(t) = self.tracker.take() {
             let _ = t.finish(self.clock.epoch(), Rect::default());
         }
+        if let Some(g) = self.guide.take() {
+            g.finish(0.0);
+        }
         Ok(())
     }
 
@@ -400,6 +456,9 @@ impl Recording {
             .map_err(|_| "recorder thread panicked".to_string())??;
 
         let camera_done = self.camera.take().and_then(|c| c.finish(result.origin_ns));
+        if let Some(g) = self.guide.take() {
+            g.finish(result.duration_ms);
+        }
         let zero = self.clock.epoch() + Duration::from_nanos(result.origin_ns);
         let mut log = self.tracker.take().map(|t| t.finish(zero, self.info.bounds)).unwrap_or_default();
         remap_input_log(&mut log, result.origin_ns, &result.pause_windows);
@@ -468,6 +527,7 @@ fn worker_loop(
     size: (u32, u32),
     stats: Arc<LiveStats>,
     first_frame: Arc<Mutex<Option<u64>>>,
+    guide_tx: Option<Sender<crate::guide::GuideMsg>>,
 ) -> Result<WorkerResult, String> {
     let threads = default_threads();
     let mut cfr: Cfr<Arc<I420>> = Cfr::new(fps);
@@ -513,6 +573,16 @@ fn worker_loop(
                             f: screencraft_capture::Frame|
      -> Result<(), String> {
         let (w, h) = (f.width, f.height);
+        // Periodically share a frame snapshot with the optional live guide writer without blocking.
+        if let Some(gtx) = &guide_tx {
+            if frames_sent % (fps / 4).max(1) as u64 == 0 {
+                let _ = gtx.try_send(crate::guide::GuideMsg::Frame {
+                    width: w,
+                    height: h,
+                    bgra: f.bgra.clone(),
+                });
+            }
+        }
         let yuv = if (w, h) == size {
             to_i420(&f.bgra, w, h, w as usize * 4, PixelOrder::Bgra, threads)
         } else {

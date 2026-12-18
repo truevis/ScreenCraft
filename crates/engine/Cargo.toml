@@ -7,7 +7,7 @@ description = "Recording session, project packages and media sources for ScreenC
 
 [features]
 default = []
-whisper = ["dep:whisper-rs", "dep:ureq", "dep:dirs"]
+whisper = ["dep:whisper-rs", "dep:dirs"]
 
 [dependencies]
 screencraft-core = { path = "../core" }
@@ -21,8 +21,19 @@ color_quant = "1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 whisper-rs = { version = "0.16", optional = true }
-ureq = { version = "2", optional = true }
+ureq = "2"
+png = "0.17"
 dirs = { version = "7", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"], optional = true }
