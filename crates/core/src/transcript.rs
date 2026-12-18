@@ -75,6 +75,25 @@ pub fn is_range_cut(slices: &[Slice], start_ms: f64, end_ms: f64) -> bool {
     covered < len * 0.5
 }
 
+/// Returns true when `[start_ms, end_ms]` has less than 80ms (or 50% for very short words) of
+/// coverage inside enabled slices. This keeps words whose Whisper timestamps bleed into an
+/// adjacent silence jump cut while still hiding genuinely cut words.
+pub fn is_word_cut(slices: &[Slice], start_ms: f64, end_ms: f64) -> bool {
+    if slices.is_empty() {
+        return false;
+    }
+    let len = end_ms - start_ms;
+    if len <= 0.0 {
+        return !slices.iter().any(|s| !s.disabled && start_ms >= s.source_start_ms && start_ms <= s.source_end_ms);
+    }
+    let covered: f64 = slices
+        .iter()
+        .filter(|s| !s.disabled)
+        .map(|s| (s.source_end_ms.min(end_ms) - s.source_start_ms.max(start_ms)).max(0.0))
+        .sum();
+    covered < (len * 0.5).min(80.0)
+}
+
 /// Ordered transcript words across all subtitles, annotated with whether each word is currently cut.
 pub fn extract_words(subtitles: &[Subtitle], slices: &[Slice]) -> Vec<TranscriptWord> {
     let mut sorted: Vec<&Subtitle> = subtitles.iter().collect();
@@ -82,7 +101,7 @@ pub fn extract_words(subtitles: &[Subtitle], slices: &[Slice]) -> Vec<Transcript
     let mut out = Vec::new();
     for sub in sorted {
         for (idx, (text, start_ms, end_ms)) in word_spans(sub).into_iter().enumerate() {
-            let cut = is_range_cut(slices, start_ms, end_ms);
+            let cut = is_word_cut(slices, start_ms, end_ms);
             out.push(TranscriptWord {
                 caption_id: sub.id.clone(),
                 word_index: idx,
@@ -226,7 +245,7 @@ pub fn restore_ranges(slices: &mut Vec<Slice>, ranges: &[[f64; 2]], mut new_id: 
 pub fn active_caption_words(sub: &Subtitle, slices: &[Slice]) -> Vec<(String, f64)> {
     word_spans(sub)
         .into_iter()
-        .filter(|(_, s, e)| !is_range_cut(slices, *s, *e))
+        .filter(|(_, s, e)| !is_word_cut(slices, *s, *e))
         .map(|(w, s, _)| (w, s))
         .collect()
 }
@@ -291,5 +310,21 @@ mod tests {
         assert!(!sl[0].disabled);
         assert_eq!(sl[0].source_start_ms, 0.0);
         assert_eq!(sl[0].source_end_ms, 2000.0);
+    }
+
+    #[test]
+    fn word_bleeding_into_jump_cut_is_kept() {
+        let sl = vec![
+            Slice { id: "s0".into(), source_start_ms: 0.0, source_end_ms: 700.0, disabled: false, ..Default::default() },
+            Slice { id: "s1".into(), source_start_ms: 700.0, source_end_ms: 2000.0, disabled: true, ..Default::default() },
+        ];
+        // Word spans 400..1900 (bleeds into disabled silence 700..2000) -> 300ms covered, keep it.
+        assert!(!is_word_cut(&sl, 400.0, 1900.0));
+        // Word wholly inside disabled slice -> cut it.
+        assert!(is_word_cut(&sl, 800.0, 1100.0));
+
+        let s = sub("c1", "Here um", vec![400.0, 800.0], vec![1900.0, 1100.0], 400.0, 1900.0);
+        let active = active_caption_words(&s, &sl);
+        assert_eq!(active, vec![("Here".into(), 400.0)]);
     }
 }

@@ -176,7 +176,7 @@ impl EditorState {
                 }
                 let kept: Vec<(String, f64, f64)> = spans
                     .iter()
-                    .filter(|(_, s, e)| !screencraft_core::transcript::is_range_cut(&slices, *s, *e))
+                    .filter(|(_, s, e)| !screencraft_core::transcript::is_word_cut(&slices, *s, *e))
                     .cloned()
                     .collect();
                 if kept.is_empty() {
