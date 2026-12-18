@@ -232,6 +232,19 @@ fn edit_annotation(st: &mut EditorState, ui: &mut Ui, a: &screencraft_core::proj
                 edit!("an-anim-ms", |x: &mut screencraft_core::project::Annotation| x.anim_ms = ms);
             }
         }
+        let mut lp = if a.loop_anim.is_empty() { "none".to_string() } else { a.loop_anim.clone() };
+        if kit::segmented(
+            ui,
+            Some("Loop"),
+            &[
+                ("none".to_string(), "None"),
+                ("pulse".to_string(), "Pulse"),
+                ("float".to_string(), "Float"),
+            ],
+            &mut lp,
+        ) {
+            edit!("an-loop", |x: &mut screencraft_core::project::Annotation| x.loop_anim = lp.clone());
+        }
         let mut sp = a.space.clone();
         if kit::segmented(ui, Some("Stays"), &[("content".to_string(), "On the recording"), ("screen".to_string(), "On the frame")], &mut sp) {
             edit!("an-space", |x: &mut screencraft_core::project::Annotation| x.space = sp.clone());

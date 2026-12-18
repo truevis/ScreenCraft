@@ -112,6 +112,11 @@ Intel + NVIDIA graphics and high-DPI displays.
   - **Webcam color correction:** GPU sliders in the Camera tab (and per-block overrides) for Exposure, Contrast, Temperature, Tint, Saturation, Sharpen, and Vignette.
   - **Zoom easing curves & navigator:** selectable easing (`Smooth`, `Linear`, `Ease In`, `Ease Out`, `Ease In Out`) and a `◀ ◆ ▶` keyframe navigator in the Zoom tab.
   - **Non-blocking background export & timeline interchange:** minimize active exports to keep editing with a live progress pill in the top bar, and export timelines as **OpenTimelineIO (`.otio`)** or **FCPXML (`.fcpxml`)**.
+- **Concat-inspired features** (inspired by [Concat](https://github.com/jub0t/Concat)):
+  - **Voiceover recording over the timeline:** record narration while watching your timeline play back in the Audio tab, with **Add** (layer alongside existing mic) or **Replace** (non-destructively mute original mic, undoable) modes.
+  - **Webcam chroma key (green screen):** GPU BT.709 Cb/Cr chroma key with green/blue presets, similarity, smoothness, and spill suppression in the Camera tab.
+  - **Annotation loop animations:** `None` / `Pulse` / `Float` continuous loop motion for callouts, arrows, text, and images in the Annotate tab.
+  - **Hardware HEVC (H.265) MP4 export:** hardware-accelerated HEVC encoding via Windows Media Foundation (`hvc1` / `hvcC`) when supported by your GPU/driver.
 - The built-in update check is removed.
 
 **Build tooling**
@@ -133,7 +138,7 @@ The recorder bar:
 ## What it does
 
 **Recording**
-- A floating bar at the bottom of the screen: **Display / Window / Area / Camera** (drag out an area on the desktop, or record webcam-only with a live floating viewfinder and a `9:16` portrait toggle), camera, microphone and system audio with level meters, resolution and frame rate, and a 3-2-1 countdown. While recording it shrinks to a timer, meters, discard and Stop, and a thin red border (kept out of the video) marks the area being recorded.
+- A floating bar at the bottom of the screen: **Display / Window / Area / Camera** (drag out an area on the desktop, or record webcam-only with a live floating viewfinder and a `9:16` portrait toggle), camera, microphone and system audio with level meters, resolution and frame rate, a 3-position **Auto zoom** switch (`Off` / `Mild` / `Full`, defaulting to `Full`), and a 3-2-1 countdown. While recording it shrinks to a timer, meters, discard and Stop, and a thin red border (kept out of the video) marks the area being recorded.
 - System audio (WASAPI loopback) and the microphone as separate, time-aligned tracks; the camera is
   recorded to its own file.
 - The pointer is not baked into the picture. Cursor motion, clicks and shortcuts are logged on the
@@ -162,16 +167,16 @@ The recorder bar:
   (laptop, monitor, tablet, phone, browser).
 - **Camera:** a bubble (`Circle`, `Square`, `4:3`, `16:9`, `3:4`) or side-by-side / large /
   camera-only layouts, dragged and resized directly on the preview with 8-point snapping, horizontal
-  mirror, independent shadow strength, GPU **Color Correction** (Exposure, Contrast, Temperature, Tint, Saturation, Sharpen, Vignette), and per-block overrides over time.
+  mirror, independent shadow strength, GPU **Color Correction** (Exposure, Contrast, Temperature, Tint, Saturation, Sharpen, Vignette), **Chroma Key** (green/blue screen removal with spill suppression), and per-block overrides over time.
 - **Annotate:** text, arrows, boxes, circles, highlights, timed **images**, blur, pixelate and
-  spotlight, dragged on the preview with `None` / `Fade` / `Pop` / `Slide` animations; on-screen
+  spotlight, dragged on the preview with `None` / `Fade` / `Pop` / `Slide` entrance/exit animations and `None` / `Pulse` / `Float` loop animations; on-screen
   **shortcut display**.
 - **Captions & transcript editing:** on-device speech recognition and **Translate to English** with
   `whisper.cpp` (the model is downloaded once, audio never leaves the machine), word-level
   **transcript editing** (cut words, filler words, or pause gaps straight from the transcript, or
   restore them any time), SRT import / export, and Subtitle / Minimal / TikTok styles.
 - **Transitions** at cuts: dissolve, fade, flash, blur, slide, zoom.
-- **Audio:** live L/R peak and Momentary/Short-term LUFS meters, **Voice Polish** DSP (80 Hz high-pass, 3-band EQ, soft-knee compressor), **loudness target** normalization (YouTube `-14 LUFS`, Podcast `-16 LUFS`,
+- **Audio:** live L/R peak and Momentary/Short-term LUFS meters, **Voiceover recording** over playback (Add or Replace mode), **Voice Polish** DSP (80 Hz high-pass, 3-band EQ, soft-knee compressor), **loudness target** normalization (YouTube `-14 LUFS`, Podcast `-16 LUFS`,
   Broadcast `-23 LUFS` with `-1.0 dBTP` ceiling limiter), **background noise reduction** for fans,
   hum, and hiss, **music** clips with fades, volume keyframes, and ducking under speech, and click / typing **sound
   effects**.
@@ -184,7 +189,7 @@ corners and wallpapers are opt-in), with sentence-case subtitles on a dark box, 
 **Export**
 | Format | Video | Audio |
 | --- | --- | --- |
-| MP4 | H.264 through Windows Media Foundation, or AV1 (rav1e) | Opus |
+| MP4 | H.264 / HEVC through Windows Media Foundation, or AV1 (rav1e) | Opus |
 | WebM | AV1 (and VP9 when built with libvpx) | Opus |
 | GIF | 15 fps, up to 540 px | none |
 
@@ -217,7 +222,7 @@ Build from source:
 
 ## Using it
 
-1. Pick **Display / Window / Area / Camera** (`9:16` toggle for vertical areas or talking-head webcams), choose the camera and audio inputs, and press **Record** (or **Ctrl+Shift+R**). Press **Stop** in the bar, or press **Ctrl+Shift+R** again.
+1. Pick **Display / Window / Area / Camera** (`9:16` toggle for vertical areas or talking-head webcams), choose the camera, audio inputs, and initial **Auto zoom** level (`Off` / `Mild` / `Full`), and press **Record** (or **Ctrl+Shift+R**). Press **Stop** in the bar, or press **Ctrl+Shift+R** again.
 2. The recording opens in the editor with zooms generated for screen recordings or pause jump-cuts generated for webcam-only recordings.
 3. Adjust the look, trim and split, add annotations, captions and music, then **Export**.
 

@@ -3,6 +3,15 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoZoomLevel {
+    Off,
+    Mild,
+    #[default]
+    Normal,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -25,6 +34,7 @@ pub struct Prefs {
     /// `None` (first run) centres it on the main display.
     pub bar_anchor: Option<[f32; 2]>,
     pub global_hotkey: bool,
+    pub auto_zoom: AutoZoomLevel,
 }
 
 impl Default for Prefs {
@@ -46,6 +56,7 @@ impl Default for Prefs {
             export_dir: None,
             bar_anchor: None,
             global_hotkey: true,
+            auto_zoom: AutoZoomLevel::Normal,
         }
     }
 }

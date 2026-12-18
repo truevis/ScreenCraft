@@ -204,6 +204,9 @@ pub struct Annotation {
     /// fade | pop | slide | none
     pub anim: String,
     pub anim_ms: f64,
+    /// none | pulse | float
+    #[serde(default)]
+    pub loop_anim: String,
     /// Image path inside `.screencraft` package (or data URL) when `kind == "image"`.
     pub image: String,
     /// Image opacity 0..1.
@@ -234,6 +237,7 @@ impl Default for Annotation {
             strength: 0.6,
             anim: "fade".into(),
             anim_ms: 250.0,
+            loop_anim: "none".into(),
             image: String::new(),
             opacity: 1.0,
             corner_radius: 12.0,
@@ -538,6 +542,28 @@ pub struct CameraColorConfig {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct CameraChromaKey {
+    pub enabled: bool,
+    pub color: String,
+    pub similarity: f32,
+    pub smoothness: f32,
+    pub spill: f32,
+}
+
+impl Default for CameraChromaKey {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: "#00b140".into(),
+            similarity: 0.28,
+            smoothness: 0.10,
+            spill: 0.50,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CameraConfig {
     pub hide: bool,
     pub mirror: bool,
@@ -561,6 +587,8 @@ pub struct CameraConfig {
     pub border_color: String,
     #[serde(default)]
     pub color: CameraColorConfig,
+    #[serde(default)]
+    pub chroma_key: CameraChromaKey,
 }
 
 impl Default for CameraConfig {
@@ -580,6 +608,7 @@ impl Default for CameraConfig {
             border: false,
             border_color: "#ffffff".into(),
             color: CameraColorConfig::default(),
+            chroma_key: CameraChromaKey::default(),
         }
     }
 }

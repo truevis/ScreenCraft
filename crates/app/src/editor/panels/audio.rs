@@ -1,16 +1,24 @@
 use super::*;
 use crate::editor::playback::LiveLevels;
 use crate::editor::Sel;
-use crate::theme::{fmt_time, DANGER, LINE, LINE_2, MUTED, OK, PANEL_2, TEXT};
+use crate::theme::{fmt_time, ACCENT, DANGER, LABEL, LINE, LINE_2, MUTED, OK, PANEL_2, TEXT};
 use eframe::egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use screencraft_audio::loudness::{gain_db, BROADCAST_LUFS, PODCAST_LUFS, YOUTUBE_LUFS};
-use screencraft_core::project::VolumePoint;
+use screencraft_core::project::{MusicClip, VolumePoint};
 use screencraft_engine::LoudnessReport;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const CLICK_STYLES: [(&str, &str); 3] = [("soft", "Soft"), ("crisp", "Crisp"), ("classic", "Classic")];
 const KEY_STYLES: [(&str, &str); 3] = [("mechanical", "Mechanical"), ("soft", "Soft"), ("thock", "Thock")];
+
+pub(crate) struct ActiveVoiceover {
+    pub recorder: crate::voiceover::VoiceoverRecorder,
+    pub start_ms: f64,
+    pub started_at: Instant,
+    pub replace_mode: bool,
+    pub prev_mute_mic: bool,
+}
 
 pub struct AudioPanelState {
     pub busy: bool,
@@ -24,6 +32,8 @@ pub struct AudioPanelState {
     pub rx: Option<Receiver<(u64, Result<LoudnessReport, String>)>>,
     pub mic_kf_gain: f32,
     pub music_kf_gain: f32,
+    pub(crate) voiceover: Option<ActiveVoiceover>,
+    pub vo_replace: bool,
 }
 
 impl Default for AudioPanelState {
@@ -40,6 +50,8 @@ impl Default for AudioPanelState {
             rx: None,
             mic_kf_gain: 1.0,
             music_kf_gain: 1.0,
+            voiceover: None,
+            vo_replace: false,
         }
     }
 }
@@ -90,7 +102,7 @@ fn paint_peak_bar(ui: &mut Ui, label: &str, peak: f32) {
     };
     ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, &readout, kit::font(11.0), readout_col);
 
-    let bar_x0 = rect.min.x + 16.0;
+    let bar_x0 = rect.min.x + (kit::text_width(ui, label, 11.5) + 8.0).max(16.0);
     let bar_x1 = (rect.max.x - 54.0).max(bar_x0 + 20.0);
     let bar = Rect::from_min_max(Pos2::new(bar_x0, rect.center().y - 4.0), Pos2::new(bar_x1, rect.center().y + 4.0));
     ui.painter().rect_filled(bar, CornerRadius::same(3), PANEL_2);
@@ -134,6 +146,152 @@ fn show_live_meters(st: &EditorState, ui: &mut Ui) {
         ui.label(egui::RichText::new("·").size(11.5).color(LINE_2));
         ui.label(egui::RichText::new(format!("Short-term: {} LUFS", fmt_lufs(levels.short_term_lufs))).size(11.5).color(MUTED));
     });
+}
+
+fn fmt_mss(total_secs: u64) -> String {
+    format!("{}:{:02}", total_secs / 60, total_secs % 60)
+}
+
+fn vo_mode_toggle(ui: &mut Ui, vo_replace: &mut bool) {
+    ui.add_space(6.0);
+    let (lrect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+    ui.painter().text(lrect.left_center(), Align2::LEFT_CENTER, "Mode", kit::font(13.0), LABEL);
+    ui.add_space(1.0);
+
+    let opts = [
+        (false, "Add", None),
+        (true, "Replace", Some("Replace original mic audio (mutes mic track, undoable)")),
+    ];
+    let widths: Vec<f32> = opts.iter().map(|(_, lbl, _)| kit::text_width(ui, lbl, 13.0) + 25.0).collect();
+    let total_w: f32 = widths.iter().sum();
+    let row_h = 29.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), Sense::hover());
+    let mut x = rect.min.x;
+    for (i, &(val, lbl, tip)) in opts.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, rect.min.y), Vec2::new(widths[i], row_h));
+        x += widths[i];
+        let mut resp = ui.interact(r, ui.id().with(("vo-mode", i)), Sense::click());
+        if let Some(t) = tip {
+            resp = resp.on_hover_text(t);
+        }
+        let on = *vo_replace == val;
+        let cr = CornerRadius {
+            nw: if i == 0 { 7 } else { 0 },
+            ne: if i == 1 { 7 } else { 0 },
+            sw: if i == 0 { 7 } else { 0 },
+            se: if i == 1 { 7 } else { 0 },
+        };
+        let inner = r.shrink(1.0);
+        if on {
+            ui.painter().rect_filled(inner, cr, ACCENT);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(inner, cr, PANEL_2);
+        }
+        ui.painter().text(
+            r.center() - Vec2::new(0.5, 0.0),
+            Align2::CENTER_CENTER,
+            lbl,
+            kit::font(13.0),
+            if on { Color32::WHITE } else { LABEL },
+        );
+        if i == 0 {
+            ui.painter().line_segment(
+                [Pos2::new(r.max.x - 0.5, r.min.y + 1.0), Pos2::new(r.max.x - 0.5, r.max.y - 1.0)],
+                Stroke::new(1.0, LINE_2),
+            );
+        }
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+            *vo_replace = val;
+        }
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, LINE_2), StrokeKind::Inside);
+    ui.add_space(6.0);
+}
+
+fn show_voiceover(st: &mut EditorState, ui: &mut Ui) {
+    kit::h3_help(
+        ui,
+        "Voiceover",
+        false,
+        "Record microphone narration at the playhead. Add mixes over existing audio; Replace mutes the original microphone track (undoable).",
+    );
+    let is_recording = st.panel.audio.voiceover.is_some();
+    ui.add_enabled_ui(!is_recording, |ui| {
+        vo_mode_toggle(ui, &mut st.panel.audio.vo_replace);
+    });
+
+    if is_recording {
+        ui.ctx().request_repaint();
+        let (elapsed_s, peak) = {
+            let active = st.panel.audio.voiceover.as_ref().unwrap();
+            (active.started_at.elapsed().as_secs(), active.recorder.peak())
+        };
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, DANGER);
+            ui.label(egui::RichText::new(format!("REC  {}", fmt_mss(elapsed_s))).size(12.5).strong().color(DANGER));
+        });
+        paint_peak_bar(ui, "Mic", peak);
+        ui.add_space(4.0);
+        if kit::danger(ui, Some("stop"), "Stop voiceover").clicked() {
+            if let Some(active) = st.panel.audio.voiceover.take() {
+                st.pause();
+                st.project.config.audio.mute_microphone = active.prev_mute_mic;
+                match active.recorder.stop(&st.package.dir) {
+                    Ok((file, dur_ms)) => {
+                        let id = st.new_id("vo");
+                        let start_ms = active.start_ms;
+                        let replace_mode = active.replace_mode;
+                        st.edit(|p| {
+                            p.scene.music_clips.push(MusicClip {
+                                id: id.clone(),
+                                file,
+                                name: "Voiceover".into(),
+                                offset_ms: start_ms,
+                                in_ms: 0.0,
+                                dur_ms,
+                                file_dur_ms: dur_ms,
+                                fade_in_ms: 0.0,
+                                fade_out_ms: 0.0,
+                                volume_points: Vec::new(),
+                            });
+                            if replace_mode {
+                                p.config.audio.mute_microphone = true;
+                            }
+                        });
+                        let secs = (dur_ms / 1000.0).round() as u64;
+                        st.show_toast(format!("Recorded voiceover ({})", fmt_mss(secs)));
+                    }
+                    Err(e) => {
+                        st.error = Some(e);
+                    }
+                }
+            }
+        }
+    } else if kit::btn_line(ui, "Record voiceover", false).clicked() {
+        let replace_mode = st.panel.audio.vo_replace;
+        let prev_mute_mic = st.project.config.audio.mute_microphone;
+        if replace_mode {
+            st.project.config.audio.mute_microphone = true;
+        }
+        match crate::voiceover::VoiceoverRecorder::start() {
+            Ok(recorder) => {
+                st.play();
+                let start_ms = st.playhead_ms;
+                st.panel.audio.voiceover = Some(ActiveVoiceover {
+                    recorder,
+                    start_ms,
+                    started_at: Instant::now(),
+                    replace_mode,
+                    prev_mute_mic,
+                });
+            }
+            Err(e) => {
+                st.project.config.audio.mute_microphone = prev_mute_mic;
+                st.error = Some(e);
+            }
+        }
+    }
 }
 
 enum KfAction {
@@ -212,6 +370,7 @@ fn keyframe_list_ui(
 
 pub fn show(st: &mut EditorState, ui: &mut Ui) {
     show_live_meters(st, ui);
+    show_voiceover(st, ui);
     let a = st.project.config.audio.clone();
     let m = st.project.media.clone();
     kit::h3(ui, "Audio", false);

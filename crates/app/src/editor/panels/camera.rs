@@ -1,7 +1,7 @@
 use super::*;
 use crate::theme::*;
 use crate::editor::{ops, Sel};
-use screencraft_core::project::{CameraColorConfig, CameraConfig, Point};
+use screencraft_core::project::{CameraChromaKey, CameraColorConfig, CameraConfig, Point};
 
 #[derive(Clone)]
 enum Target {
@@ -121,6 +121,47 @@ fn bubble_controls(st: &mut EditorState, ui: &mut Ui, c: &CameraConfig, target: 
             ui.add_space(4.0);
             if kit::btn_line(ui, "Reset", false).clicked() {
                 edit_cam(st, &t, &k("cc-reset"), |c| c.color = CameraColorConfig::default());
+            }
+        });
+    ui.add_space(6.0);
+    eframe::egui::CollapsingHeader::new(eframe::egui::RichText::new("Chroma Key").size(13.0).color(TEXT))
+        .id_salt(k("chroma-key"))
+        .default_open(false)
+        .show(ui, |ui| {
+            let ck = &c.chroma_key;
+            let mut enabled = ck.enabled;
+            if kit::toggle_row(ui, "Enable chroma key", None, &mut enabled) {
+                edit_cam(st, &t, &k("ck-en"), |c| c.chroma_key.enabled = enabled);
+            }
+            ui.horizontal(|ui| {
+                let green_on = ck.color.eq_ignore_ascii_case("#00b140");
+                let blue_on = ck.color.eq_ignore_ascii_case("#0047bb");
+                if kit::pill(ui, None, "Green", green_on, true, false, None).clicked() {
+                    edit_cam(st, &t, &k("ck-col"), |c| c.chroma_key.color = "#00b140".into());
+                }
+                if kit::pill(ui, None, "Blue", blue_on, true, false, None).clicked() {
+                    edit_cam(st, &t, &k("ck-col"), |c| c.chroma_key.color = "#0047bb".into());
+                }
+            });
+            let mut hex = if ck.color.is_empty() { "#00b140".to_string() } else { ck.color.clone() };
+            if kit::color_row(ui, "Key color", &mut hex) {
+                edit_cam(st, &t, &k("ck-col"), |c| c.chroma_key.color = hex.clone());
+            }
+            let def = CameraChromaKey::default();
+            macro_rules! cksld {
+                ($key:expr, $label:expr, $get:expr, $range:expr, $default:expr, $set:expr) => {{
+                    let mut x = $get as f64;
+                    if kit::slider_default(ui, $label, &mut x, $range.0, $range.1, $range.2, Some($default as f64), pct) {
+                        edit_cam(st, &t, &k($key), |c| $set(&mut c.chroma_key, x as f32));
+                    }
+                }};
+            }
+            cksld!("ck-sim", "Similarity", ck.similarity, (0.05, 0.80, 0.01), def.similarity, |ck: &mut CameraChromaKey, x| ck.similarity = x);
+            cksld!("ck-sm", "Smoothness", ck.smoothness, (0.01, 0.40, 0.01), def.smoothness, |ck: &mut CameraChromaKey, x| ck.smoothness = x);
+            cksld!("ck-sp", "Spill", ck.spill, (0.0, 1.0, 0.02), def.spill, |ck: &mut CameraChromaKey, x| ck.spill = x);
+            ui.add_space(4.0);
+            if kit::btn_line(ui, "Reset", false).clicked() {
+                edit_cam(st, &t, &k("ck-reset"), |c| c.chroma_key = CameraChromaKey::default());
             }
         });
 }

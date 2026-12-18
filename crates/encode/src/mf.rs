@@ -1,18 +1,21 @@
-//! H.264 on Windows through Media Foundation (the operating system's licensed encoder and
-//! decoder). Synchronous transforms: NV12 in / Annex-B out for encoding, the reverse for decoding.
-//!
+//! H.264 and HEVC on Windows through Media Foundation (the operating system's licensed
+//! encoder and decoder).
 
 #![allow(non_snake_case)]
 
 use crate::codec::VideoEncoder;
 use crate::h264::{annexb_to_avcc, avcc_to_annexb, build_avcc};
+use crate::hevc::{annexb_to_hvcc, build_hvcc};
 use crate::types::*;
 use crate::{Error, Result};
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
+use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 
 /// COM is per thread: the encoder is built on the recorder's thread and then driven from the
 /// encode thread, so every thread that touches a transform joins the multithreaded apartment.
@@ -114,6 +117,17 @@ fn frame_bytes(cfg: &VideoConfig) -> u32 {
     (cfg.width * cfg.height * 3 / 2).max(1 << 20)
 }
 
+fn i420_to_nv12(f: &I420) -> Vec<u8> {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let mut nv = Vec::with_capacity(w * h * 3 / 2);
+    nv.extend_from_slice(&f.y);
+    for i in 0..(w / 2) * (h / 2) {
+        nv.push(f.u[i]);
+        nv.push(f.v[i]);
+    }
+    nv
+}
+
 pub struct MfH264Encoder {
     mft: IMFTransform,
     cfg: VideoConfig,
@@ -208,14 +222,7 @@ impl VideoEncoder for MfH264Encoder {
         if f.width != self.cfg.width || f.height != self.cfg.height {
             return Err(Error::Config("frame size changed mid-stream".into()));
         }
-        let (w, h) = (f.width as usize, f.height as usize);
-        // I420 -> NV12
-        let mut nv = Vec::with_capacity(w * h * 3 / 2);
-        nv.extend_from_slice(&f.y);
-        for i in 0..(w / 2) * (h / 2) {
-            nv.push(f.u[i]);
-            nv.push(f.v[i]);
-        }
+        let nv = i420_to_nv12(f);
         let dur = self.cfg.frame_duration_us() * 10;
         self.pending_pts.push_back(pts_us);
         let samples = unsafe {
@@ -422,5 +429,403 @@ impl MfH264Decoder {
             }
         }
         f
+    }
+}
+
+unsafe fn enum_hevc_activates(flags: MFT_ENUM_FLAG) -> windows::core::Result<Vec<IMFActivate>> {
+    let out_info = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_HEVC,
+    };
+    let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    MFTEnumEx(
+        MFT_CATEGORY_VIDEO_ENCODER,
+        flags,
+        None,
+        Some(&out_info),
+        &mut ptr,
+        &mut count,
+    )?;
+    let mut list = Vec::with_capacity(count as usize);
+    if !ptr.is_null() {
+        let slice = std::slice::from_raw_parts_mut(ptr, count as usize);
+        for item in slice {
+            if let Some(act) = item.take() {
+                list.push(act);
+            }
+        }
+        CoTaskMemFree(Some(ptr as *const _));
+    }
+    Ok(list)
+}
+
+/// Returns `true` if at least one hardware HEVC encoder MFT is registered on this system.
+pub fn has_hevc_hardware_encoder() -> bool {
+    if init().is_err() {
+        return false;
+    }
+    unsafe {
+        enum_hevc_activates(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+    }
+}
+
+pub struct MfHevcEncoder {
+    activate: IMFActivate,
+    mft: IMFTransform,
+    events: Option<IMFMediaEventGenerator>,
+    need_input: usize,
+    cfg: VideoConfig,
+    hvcc: Vec<u8>,
+    vps: Option<Vec<u8>>,
+    sps: Option<Vec<u8>>,
+    pps: Option<Vec<u8>>,
+    provides: bool,
+    out_size: u32,
+    pending_pts: VecDeque<i64>,
+}
+
+// The transform is only used through &mut self from one thread at a time.
+unsafe impl Send for MfHevcEncoder {}
+
+impl Drop for MfHevcEncoder {
+    fn drop(&mut self) {
+        self.events.take();
+        unsafe {
+            let _ = self.activate.ShutdownObject();
+        }
+    }
+}
+
+impl MfHevcEncoder {
+    pub fn new(cfg: &VideoConfig) -> Result<Self> {
+        init()?;
+        unsafe {
+            let activates = enum_hevc_activates(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)
+                .map_err(|e| err("enumerate HEVC encoders", e))?;
+            if activates.is_empty() {
+                return Err(Error::Config("no hardware HEVC encoder found on this system".into()));
+            }
+            let mut last_err = None;
+            for activate in &activates {
+                match Self::try_open(activate, cfg) {
+                    Ok(enc) => return Ok(enc),
+                    Err(e) => {
+                        let _ = activate.ShutdownObject();
+                        last_err = Some(e);
+                    }
+                }
+            }
+            Err(last_err.unwrap_or_else(|| Error::Codec("failed to open hardware HEVC encoder".into())))
+        }
+    }
+
+    unsafe fn try_open(activate: &IMFActivate, cfg: &VideoConfig) -> Result<Self> {
+        let mft: IMFTransform = activate.ActivateObject().map_err(|e| err("activate HEVC encoder", e))?;
+        let is_async = mft
+            .GetAttributes()
+            .ok()
+            .and_then(|a| a.GetUINT32(&MF_TRANSFORM_ASYNC).ok())
+            .unwrap_or(0)
+            != 0;
+        if is_async {
+            let attrs = mft.GetAttributes().map_err(|e| err("async attributes", e))?;
+            attrs
+                .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+                .map_err(|e| err("unlock async MFT", e))?;
+        }
+        if let Ok(attrs) = mft.GetAttributes() {
+            let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+        }
+
+        let fps = (cfg.fps_num, cfg.fps_den.max(1));
+        let out_t = video_type(&MFVideoFormat_HEVC, cfg.width, cfg.height, fps).map_err(|e| err("encoder type", e))?;
+        let _ = out_t.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_kbps.saturating_mul(1000));
+        let _ = out_t.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, cfg.effective_keyint().max(1));
+        // Try Main profile (eAVEncH265VProfile_Main_420_8 = 1); fall back if the driver rejects it.
+        if out_t.SetUINT32(&MF_MT_MPEG2_PROFILE, 1).is_ok() {
+            if mft.SetOutputType(0, &out_t, 0).is_err() {
+                let _ = out_t.DeleteItem(&MF_MT_MPEG2_PROFILE);
+                mft.SetOutputType(0, &out_t, 0).map_err(|e| err("encoder output type", e))?;
+            }
+        } else {
+            mft.SetOutputType(0, &out_t, 0).map_err(|e| err("encoder output type", e))?;
+        }
+
+        let in_t = video_type(&MFVideoFormat_NV12, cfg.width, cfg.height, fps).map_err(|e| err("encoder input type", e))?;
+        mft.SetInputType(0, &in_t, 0).map_err(|e| err("encoder input type", e))?;
+        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| err("start", e))?;
+        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| err("start", e))?;
+        let info = mft.GetOutputStreamInfo(0).map_err(|e| err("stream info", e))?;
+        let provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+        let events = if is_async {
+            Some(mft.cast::<IMFMediaEventGenerator>().map_err(|e| err("event generator", e))?)
+        } else {
+            None
+        };
+        Ok(Self {
+            activate: activate.clone(),
+            mft,
+            events,
+            need_input: 0,
+            cfg: cfg.clone(),
+            hvcc: Vec::new(),
+            vps: None,
+            sps: None,
+            pps: None,
+            provides,
+            out_size: info.cbSize.max(frame_bytes(cfg)),
+            pending_pts: VecDeque::new(),
+        })
+    }
+
+    fn record_params(&mut self, vps: Option<Vec<u8>>, sps: Option<Vec<u8>>, pps: Option<Vec<u8>>) {
+        if vps.is_some() {
+            self.vps = vps;
+        }
+        if sps.is_some() {
+            self.sps = sps;
+        }
+        if pps.is_some() {
+            self.pps = pps;
+        }
+        if self.hvcc.is_empty() {
+            if let (Some(v), Some(s), Some(p)) = (&self.vps, &self.sps, &self.pps) {
+                self.hvcc = build_hvcc(v, s, p);
+            }
+        }
+    }
+
+    unsafe fn renegotiate(&mut self) -> Result<()> {
+        let mut chosen = None;
+        let mut i = 0u32;
+        while let Ok(t) = self.mft.GetOutputAvailableType(0, i) {
+            if i == 0 {
+                chosen = Some(t.clone());
+            }
+            if t.GetGUID(&MF_MT_SUBTYPE).map(|g| g == MFVideoFormat_HEVC).unwrap_or(false) {
+                chosen = Some(t);
+                break;
+            }
+            i += 1;
+        }
+        let t = chosen.ok_or_else(|| Error::Codec("encoder output type: no available type".into()))?;
+        self.mft.SetOutputType(0, &t, 0).map_err(|e| err("encoder output type", e))?;
+        let info = self.mft.GetOutputStreamInfo(0).map_err(|e| err("stream info", e))?;
+        self.provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+        self.out_size = info.cbSize.max(frame_bytes(&self.cfg));
+        if self.hvcc.is_empty() {
+            if let Ok(len) = t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+                if len > 0 {
+                    let mut seq = vec![0u8; len as usize];
+                    if t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut seq, None).is_ok() {
+                        let (_, vps, sps, pps, _) = annexb_to_hvcc(&seq);
+                        self.record_params(vps, sps, pps);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn drain_sync(&mut self) -> Result<Vec<IMFSample>> {
+        loop {
+            match drain(&self.mft, self.provides, self.out_size) {
+                Ok(samples) => return Ok(samples),
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => self.renegotiate()?,
+                Err(e) => return Err(err("encode output", e)),
+            }
+        }
+    }
+
+    unsafe fn pull_one_output(&mut self) -> Result<Option<IMFSample>> {
+        loop {
+            let sample = if self.provides {
+                None
+            } else {
+                let s = MFCreateSample().map_err(|e| err("output sample", e))?;
+                s.AddBuffer(&MFCreateMemoryBuffer(self.out_size).map_err(|e| err("output buffer", e))?)
+                    .map_err(|e| err("output buffer", e))?;
+                Some(s)
+            };
+            let mut buf = [MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: ManuallyDrop::new(sample),
+                dwStatus: 0,
+                pEvents: ManuallyDrop::new(None),
+            }];
+            let mut status = 0u32;
+            match self.mft.ProcessOutput(0, &mut buf, &mut status) {
+                Ok(()) => {
+                    let s = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pSample, ManuallyDrop::new(None)));
+                    let _ = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pEvents, ManuallyDrop::new(None)));
+                    return Ok(s);
+                }
+                Err(e) => {
+                    let _ = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pSample, ManuallyDrop::new(None)));
+                    let _ = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pEvents, ManuallyDrop::new(None)));
+                    if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                        self.renegotiate()?;
+                        continue;
+                    }
+                    if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                        return Ok(None);
+                    }
+                    return Err(err("encode output", e));
+                }
+            }
+        }
+    }
+
+    unsafe fn pump_async_events(&mut self, wait_for_input: bool, wait_for_drain: bool) -> Result<Vec<IMFSample>> {
+        let ev_gen = match &self.events {
+            Some(g) => g.clone(),
+            None => return Ok(Vec::new()),
+        };
+        let mut out = Vec::new();
+        loop {
+            if wait_for_input && self.need_input > 0 {
+                break;
+            }
+            let flag = if wait_for_drain || (wait_for_input && self.need_input == 0) {
+                MF_EVENT_FLAG_NONE
+            } else {
+                MF_EVENT_FLAG_NO_WAIT
+            };
+            let ev = match ev_gen.GetEvent(flag) {
+                Ok(ev) => ev,
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                Err(e) => return Err(err("encoder event", e)),
+            };
+            let ty = ev.GetType().map_err(|e| err("event type", e))?;
+            if ty == METransformNeedInput.0 as u32 {
+                self.need_input += 1;
+            } else if ty == METransformHaveOutput.0 as u32 {
+                if let Some(s) = self.pull_one_output()? {
+                    out.push(s);
+                }
+            } else if ty == METransformDrainComplete.0 as u32 && wait_for_drain {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn collect(&mut self, samples: Vec<IMFSample>) -> Result<Vec<Packet>> {
+        let mut out = Vec::new();
+        for s in samples {
+            let bytes = unsafe { sample_bytes(&s).map_err(|e| err("read output", e))? };
+            let (data, vps, sps, pps, key) = annexb_to_hvcc(&bytes);
+            self.record_params(vps, sps, pps);
+            if !data.is_empty() {
+                let pts = self.pending_pts.pop_front().unwrap_or(0);
+                out.push(Packet { data, pts_us: pts, key });
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl VideoEncoder for MfHevcEncoder {
+    fn name(&self) -> &'static str {
+        "Media Foundation"
+    }
+
+    fn extradata(&self) -> Vec<u8> {
+        self.hvcc.clone()
+    }
+
+    fn encode(&mut self, f: &I420, pts_us: i64) -> Result<Vec<Packet>> {
+        init()?;
+        if f.width != self.cfg.width || f.height != self.cfg.height {
+            return Err(Error::Config("frame size changed mid-stream".into()));
+        }
+        let nv = i420_to_nv12(f);
+        let dur = self.cfg.frame_duration_us() * 10;
+        let samples = unsafe {
+            let s = sample_from(&nv, pts_us * 10, dur).map_err(|e| err("input sample", e))?;
+            if self.events.is_some() {
+                let mut collected = self.pump_async_events(true, false)?;
+                self.need_input = self.need_input.saturating_sub(1);
+                self.pending_pts.push_back(pts_us);
+                if let Err(e) = self.mft.ProcessInput(0, &s, 0) {
+                    self.pending_pts.pop_back();
+                    return Err(err("encode", e));
+                }
+                collected.extend(self.pump_async_events(false, false)?);
+                collected
+            } else {
+                self.pending_pts.push_back(pts_us);
+                let mut early = Vec::new();
+                let mut tries = 0;
+                loop {
+                    match self.mft.ProcessInput(0, &s, 0) {
+                        Ok(()) => break,
+                        Err(e) if e.code() == MF_E_NOTACCEPTING && tries < 8 => {
+                            tries += 1;
+                            early.extend(self.drain_sync()?);
+                        }
+                        Err(e) => {
+                            self.pending_pts.pop_back();
+                            return Err(err("encode", e));
+                        }
+                    }
+                }
+                early.extend(self.drain_sync()?);
+                early
+            }
+        };
+        self.collect(samples)
+    }
+
+    fn flush(&mut self) -> Result<Vec<Packet>> {
+        init()?;
+        let samples = unsafe {
+            self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0).map_err(|e| err("flush", e))?;
+            self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).map_err(|e| err("flush", e))?;
+            if self.events.is_some() {
+                self.pump_async_events(false, true)?
+            } else {
+                self.drain_sync().map_err(|e| match e {
+                    Error::Codec(m) if m.starts_with("encode output") => Error::Codec(m.replacen("encode output", "flush output", 1)),
+                    other => other,
+                })?
+            }
+        };
+        self.collect(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hevc_hardware_encode_if_available() {
+        let available = has_hevc_hardware_encoder();
+        eprintln!("has_hevc_hardware_encoder = {available}");
+        if !available {
+            return;
+        }
+        let mut cfg = VideoConfig::new(VideoCodec::Hevc, 256, 144, 30);
+        cfg.bitrate_kbps = 1500;
+        let mut enc = MfHevcEncoder::new(&cfg).expect("MfHevcEncoder::new");
+        let mut pkts = Vec::new();
+        for i in 0..10u32 {
+            let mut f = I420::new(256, 144);
+            for (k, p) in f.y.iter_mut().enumerate() {
+                *p = (16 + ((k + i as usize * 7) % 200)) as u8;
+            }
+            pkts.extend(enc.encode(&f, i as i64 * 33_333).expect("encode"));
+        }
+        pkts.extend(enc.flush().expect("flush"));
+        assert_eq!(pkts.len(), 10, "expected 10 packets, got {}", pkts.len());
+        assert!(pkts[0].key, "first packet should be keyframe");
+        let hvcc = enc.extradata();
+        assert!(hvcc.len() > 23, "expected hvcC extradata, got {} bytes", hvcc.len());
+        assert_eq!(hvcc[0], 1);
+        assert_eq!(hvcc[22], 3);
     }
 }

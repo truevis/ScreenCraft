@@ -7,6 +7,7 @@ pub mod codec;
 pub mod color;
 pub mod error;
 pub mod h264;
+pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod hw_videotoolbox;
 #[cfg(target_os = "windows")]

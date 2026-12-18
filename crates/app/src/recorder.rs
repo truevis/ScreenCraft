@@ -3,7 +3,7 @@
 
 use crate::icons;
 use crate::kit;
-use crate::prefs::Prefs;
+use crate::prefs::{AutoZoomLevel, Prefs};
 use crate::theme::*;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use screencraft_audio::{list_devices, DeviceInfo, DeviceKind};
@@ -895,6 +895,16 @@ impl Recorder {
             }
             x += r.width() + 6.0;
         }
+        if self.mode != Mode::Camera {
+            sep(ui, &mut x);
+            group_caption(ui, x, "Auto zoom");
+            let (zr, picked) = auto_zoom_switch(ui, Pos2::new(x, oy), prefs.auto_zoom);
+            if let Some(level) = picked {
+                prefs.auto_zoom = level;
+                prefs.save();
+            }
+            x += zr.width() + 8.0;
+        }
         let (r, resp) = opt_button_icon_right(ui, Pos2::new(x, oy), "Projects", "folder");
         if resp.on_hover_text("Open projects").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             let items = self.folder_items(prefs);
@@ -1341,6 +1351,38 @@ fn toggle_chip(ui: &mut egui::Ui, at: Pos2, label: &str, on: bool) -> (Rect, egu
     ui.painter().rect_stroke(ic, CornerRadius::same(2), Stroke::new(1.6, fg), StrokeKind::Inside);
     ui.painter().text(Pos2::new(r.min.x + 10.0 + 12.0 + 6.0, r.center().y), Align2::LEFT_CENTER, label, kit::font(12.5), fg);
     (r, resp)
+}
+
+fn auto_zoom_switch(ui: &mut egui::Ui, at: Pos2, level: AutoZoomLevel) -> (Rect, Option<AutoZoomLevel>) {
+    let segs = [
+        (AutoZoomLevel::Off, "Off", "No automatic zooms created initially"),
+        (AutoZoomLevel::Mild, "Mild", "Mild automatic zooms (1.25×)"),
+        (AutoZoomLevel::Normal, "Full", "Standard automatic zooms (1.6×)"),
+    ];
+    let seg_w = 38.0;
+    let total_w = seg_w * 3.0;
+    let r = Rect::from_min_size(at, Vec2::new(total_w, 34.0));
+    ui.painter().rect_filled(r, CornerRadius::same(9), PANEL_2);
+    ui.painter().rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, LINE), StrokeKind::Inside);
+
+    let mut picked = None;
+    for (i, (val, label, tip)) in segs.iter().enumerate() {
+        let seg = Rect::from_min_size(Pos2::new(r.min.x + i as f32 * seg_w, r.min.y), Vec2::new(seg_w, 34.0)).shrink(2.0);
+        let resp = ui.interact(seg, ui.id().with(("rec-az", label)), Sense::click());
+        let active = *val == level;
+        let hov = resp.hovered();
+        if active {
+            ui.painter().rect_filled(seg, CornerRadius::same(7), ACCENT);
+        } else if hov {
+            ui.painter().rect_filled(seg, CornerRadius::same(7), Color32::from_white_alpha(14));
+        }
+        let fg = if active || hov { Color32::WHITE } else { Color32::from_rgb(0xb9, 0xc3, 0xd6) };
+        ui.painter().text(seg.center(), Align2::CENTER_CENTER, *label, kit::font(12.0), fg);
+        if resp.on_hover_text(*tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            picked = Some(*val);
+        }
+    }
+    (r, picked)
 }
 
 fn opt_button_icon_right(ui: &mut egui::Ui, at: Pos2, label: &str, icon: &str) -> (Rect, egui::Response) {

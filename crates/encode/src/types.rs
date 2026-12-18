@@ -30,6 +30,7 @@ pub struct Packet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VideoCodec {
     H264,
+    Hevc,
     Av1,
     Vp9,
 }
@@ -38,6 +39,7 @@ impl VideoCodec {
     pub fn name(self) -> &'static str {
         match self {
             VideoCodec::H264 => "H.264",
+            VideoCodec::Hevc => "HEVC",
             VideoCodec::Av1 => "AV1",
             VideoCodec::Vp9 => "VP9",
         }
@@ -180,7 +182,7 @@ pub struct VideoTrackInfo {
     pub height: u32,
     pub fps_num: u32,
     pub fps_den: u32,
-    /// avcC / av1C / vpcC payload (see each encoder's `extradata`).
+    /// avcC / hvcC / av1C / vpcC payload (see each encoder's `extradata`).
     pub extradata: Vec<u8>,
 }
 

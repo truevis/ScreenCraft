@@ -226,7 +226,7 @@ impl Compositor {
         let accum_pipeline = pipeline_fmt(device, &accum_layout, &accum_module, "fs", wgpu::TextureFormat::Rgba16Float, Some(add_blend), "accum");
         let resolve_pipeline = pipeline(device, &accum_layout, &accum_module, "fs", None, "accum-resolve");
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("compose-uniform"), size: 48 * 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let cam_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("camera-uniform"), size: 8 * 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let cam_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("camera-uniform"), size: 9 * 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let accum_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("accum-uniform"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -570,7 +570,7 @@ impl Compositor {
         if let (Some(c), Some(cp)) = (cam, cam_planes) {
             let c2 = self.slots[Slot::Camera2 as usize].as_ref();
             let blend2 = if c2.is_some() { c.blend2 } else { 0.0 };
-            let mut cu = [[0f32; 4]; 8];
+            let mut cu = [[0f32; 4]; 9];
             cu[0] = [w as f32, h as f32, cp.w as f32, cp.h as f32];
             cu[1] = c.rect;
             cu[2] = [c.radius, c.alpha, c.shadow, c.border];
@@ -578,6 +578,8 @@ impl Compositor {
             cu[4] = [c.mirror, h as f32 / 1080.0, blend2, c2.map(|p| p.w as f32).unwrap_or(1.0)];
             cu[5] = [c2.map(|p| p.h as f32).unwrap_or(1.0), c.color[0], c.color[1], c.color[2]];
             cu[6] = [c.color[3], c.color[4], c.color[5], c.color[6]];
+            cu[7] = [c.chroma[0], c.chroma[1], c.chroma[2], c.chroma[3]];
+            cu[8] = [c.chroma[4], c.chroma[5], c.chroma[6], 0.0];
             self.queue.write_buffer(&self.cam_uniform, 0, bytemuck::cast_slice(&cu));
         }
 

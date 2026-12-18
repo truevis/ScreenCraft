@@ -124,6 +124,7 @@ pub fn new_annotation(kind: &str, id: String, start: f64, end: f64) -> Annotatio
         strength: 0.6,
         anim: "fade".into(),
         anim_ms: 250.0,
+        loop_anim: "none".into(),
         image: String::new(),
         opacity: 1.0,
         corner_radius: 12.0,

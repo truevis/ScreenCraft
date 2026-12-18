@@ -96,38 +96,50 @@ pub struct AnimState {
 }
 
 pub fn anim_state(a: &Annotation, t: f64, unit: f32) -> AnimState {
-    if a.anim == "none" {
-        return AnimState { alpha: 1.0, scale: 1.0, dx: 0.0, dy: 0.0 };
+    let mut st = if a.anim == "none" {
+        AnimState { alpha: 1.0, scale: 1.0, dx: 0.0, dy: 0.0 }
+    } else {
+        let ms = a.anim_ms.max(1.0);
+        let en = c01(((t - a.source_start_ms) / ms) as f32);
+        let ex = c01(((a.source_end_ms - t) / ms) as f32);
+        match a.anim.as_str() {
+            "pop" => {
+                let enter_s = if en < 1.0 { 0.78 + 0.22 * ease_out_back(en) } else { 1.0 };
+                let exit_s = if ex < 1.0 { 0.85 + 0.15 * ease(ex) } else { 1.0 };
+                let enter_a = (en * 1.8).min(1.0);
+                let exit_a = ease(ex);
+                AnimState { alpha: enter_a * exit_a, scale: enter_s * exit_s, dx: 0.0, dy: 0.0 }
+            }
+            "slide" | "slide-up" | "slide-down" | "slide-left" | "slide-right" => {
+                let (vx, vy) = match a.anim.as_str() {
+                    "slide-down" => (0.0, -1.0),
+                    "slide-left" => (1.0, 0.0),
+                    "slide-right" => (-1.0, 0.0),
+                    _ => (0.0, 1.0),
+                };
+                let dist = 36.0 * unit;
+                let enter_off = (1.0 - ease_out_cubic(en)) * dist;
+                let exit_off = (1.0 - ease_out_cubic(ex)) * dist * 0.7;
+                let off = enter_off - exit_off;
+                AnimState { alpha: ease(en.min(ex)), scale: 1.0, dx: vx * off, dy: vy * off }
+            }
+            _ => {
+                let k = ease(en.min(ex));
+                AnimState { alpha: k, scale: 1.0, dx: 0.0, dy: 0.0 }
+            }
+        }
+    };
+    let elapsed_s = ((t - a.source_start_ms) / 1000.0).max(0.0) as f32;
+    match a.loop_anim.as_str() {
+        "pulse" => {
+            st.scale *= 1.0 + 0.05 * (elapsed_s * std::f32::consts::TAU * 1.2).sin();
+        }
+        "float" => {
+            st.dy += 6.0 * unit * (elapsed_s * std::f32::consts::TAU * 0.8).sin();
+        }
+        _ => {}
     }
-    let ms = a.anim_ms.max(1.0);
-    let en = c01(((t - a.source_start_ms) / ms) as f32);
-    let ex = c01(((a.source_end_ms - t) / ms) as f32);
-    match a.anim.as_str() {
-        "pop" => {
-            let enter_s = if en < 1.0 { 0.78 + 0.22 * ease_out_back(en) } else { 1.0 };
-            let exit_s = if ex < 1.0 { 0.85 + 0.15 * ease(ex) } else { 1.0 };
-            let enter_a = (en * 1.8).min(1.0);
-            let exit_a = ease(ex);
-            AnimState { alpha: enter_a * exit_a, scale: enter_s * exit_s, dx: 0.0, dy: 0.0 }
-        }
-        "slide" | "slide-up" | "slide-down" | "slide-left" | "slide-right" => {
-            let (vx, vy) = match a.anim.as_str() {
-                "slide-down" => (0.0, -1.0),
-                "slide-left" => (1.0, 0.0),
-                "slide-right" => (-1.0, 0.0),
-                _ => (0.0, 1.0),
-            };
-            let dist = 36.0 * unit;
-            let enter_off = (1.0 - ease_out_cubic(en)) * dist;
-            let exit_off = (1.0 - ease_out_cubic(ex)) * dist * 0.7;
-            let off = enter_off - exit_off;
-            AnimState { alpha: ease(en.min(ex)), scale: 1.0, dx: vx * off, dy: vy * off }
-        }
-        _ => {
-            let k = ease(en.min(ex));
-            AnimState { alpha: k, scale: 1.0, dx: 0.0, dy: 0.0 }
-        }
-    }
+    st
 }
 
 fn pm(w: f32, h: f32) -> Option<Pixmap> {
@@ -747,6 +759,32 @@ mod tests {
         assert_eq!(s_hold, AnimState { alpha: 1.0, scale: 1.0, dx: 0.0, dy: 0.0 });
         let s_exit = anim_state(&a, 2950.0, 1.0);
         assert!(s_exit.dy < 0.0 && s_exit.alpha < 1.0);
+    }
+
+    #[test]
+    fn loop_animations_modulate_even_when_enter_anim_is_none() {
+        let mut a = Annotation {
+            source_start_ms: 1000.0,
+            source_end_ms: 5000.0,
+            anim: "none".into(),
+            loop_anim: "pulse".into(),
+            ..Default::default()
+        };
+
+        let p0 = anim_state(&a, 1000.0, 1.0);
+        assert_eq!(p0, AnimState { alpha: 1.0, scale: 1.0, dx: 0.0, dy: 0.0 });
+        let p_hi = anim_state(&a, 1200.0, 1.0);
+        assert!(p_hi.scale > 1.04 && (p_hi.alpha - 1.0).abs() < 1e-6);
+        let p_lo = anim_state(&a, 1600.0, 1.0);
+        assert!(p_lo.scale < 0.96 && (p_lo.alpha - 1.0).abs() < 1e-6);
+
+        a.loop_anim = "float".into();
+        let f0 = anim_state(&a, 1000.0, 2.0);
+        assert_eq!(f0, AnimState { alpha: 1.0, scale: 1.0, dx: 0.0, dy: 0.0 });
+        let f_hi = anim_state(&a, 1300.0, 2.0);
+        assert!(f_hi.dy > 11.0 && f_hi.scale == 1.0);
+        let f_lo = anim_state(&a, 1900.0, 2.0);
+        assert!(f_lo.dy < -11.0 && f_lo.scale == 1.0);
     }
 
     #[test]

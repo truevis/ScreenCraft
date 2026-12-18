@@ -83,6 +83,7 @@ impl Mp4Muxer {
         let at = audio.iter().enumerate().map(|(i, a)| TrackState::new(i as u32 + 2, a.sample_rate, 20_000)).collect();
         let brand: &[u8; 4] = match video.codec {
             VideoCodec::H264 => b"avc1",
+            VideoCodec::Hevc => b"hvc1",
             VideoCodec::Av1 => b"av01",
             VideoCodec::Vp9 => b"vp09",
         };
@@ -309,6 +310,7 @@ impl Mp4Muxer {
         e.extend_from_slice(&0xFFFFu16.to_be_bytes());
         let (entry, cfg): (&[u8; 4], &[u8; 4]) = match v.codec {
             VideoCodec::H264 => (b"avc1", b"avcC"),
+            VideoCodec::Hevc => (b"hvc1", b"hvcC"),
             VideoCodec::Av1 => (b"av01", b"av1C"),
             VideoCodec::Vp9 => (b"vp09", b"vpcC"),
         };
@@ -344,5 +346,47 @@ impl Mp4Muxer {
         dops.push(0);
         e.extend(bx(b"dOps", &dops));
         bx(b"Opus", &e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mp4read::Mp4File;
+    use crate::sink::{MemorySink, Sink};
+
+    #[test]
+    fn hevc_mp4_writes_hvc1_and_hvcc() {
+        let extradata = crate::hevc::build_hvcc(
+            &[0x40, 0x01, 0x0C, 0x01],
+            &[0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x00, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5D],
+            &[0x44, 0x01, 0xC0, 0xF2],
+        );
+        let info = VideoTrackInfo {
+            codec: VideoCodec::Hevc,
+            width: 1280,
+            height: 720,
+            fps_num: 30,
+            fps_den: 1,
+            extradata: extradata.clone(),
+        };
+        let (mut mux, ops) = Mp4Muxer::start(info, vec![]);
+        let mut sink = MemorySink::default();
+        for op in ops {
+            sink.apply(&op).unwrap();
+        }
+        let pkt = Packet { data: vec![0, 0, 0, 4, 0x26, 0x01, 0xAA, 0xBB], pts_us: 0, key: true };
+        for op in mux.write_video(&pkt).unwrap() {
+            sink.apply(&op).unwrap();
+        }
+        for op in mux.finish().unwrap() {
+            sink.apply(&op).unwrap();
+        }
+
+        let mp4 = Mp4File::from_source(Box::new(sink.bytes)).unwrap();
+        let v = mp4.video().expect("video track");
+        assert_eq!(&v.codec, b"hvc1");
+        assert_eq!(v.config, extradata);
+        assert_eq!(v.samples.len(), 1);
     }
 }

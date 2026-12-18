@@ -52,6 +52,8 @@ pub struct CameraDraw {
     pub blend2: f32,
     /// Color correction: [exposure, contrast, temperature, tint, saturation, sharpen, vignette].
     pub color: [f32; 7],
+    /// Chroma key: [enabled (1.0/0.0), key_r, key_g, key_b, similarity, smoothness, spill].
+    pub chroma: [f32; 7],
 }
 
 #[derive(Clone, Debug)]
@@ -282,15 +284,34 @@ pub fn build_scene_in(p: &Project, track: &RenderTrack, i: usize, out: (u32, u32
             let m = mix.clamp(0.0, 1.0);
             m * m * (3.0 - 2.0 * m)
         };
+        let cur_cam = layout::cam_settings(p, cur_idx);
         let to_arr = |cc: &screencraft_core::project::CameraColorConfig| {
             [cc.exposure, cc.contrast, cc.temperature, cc.tint, cc.saturation, cc.sharpen, cc.vignette]
         };
-        let cur_col = to_arr(&layout::cam_settings(p, cur_idx).color);
+        let cur_col = to_arr(&cur_cam.color);
         let color = if mt >= 1.0 || prev_idx == cur_idx {
             cur_col
         } else {
             let prev_col = to_arr(&layout::cam_settings(p, prev_idx).color);
             std::array::from_fn(|k| prev_col[k] + (cur_col[k] - prev_col[k]) * mt)
+        };
+        let to_chroma = |ck: &screencraft_core::project::CameraChromaKey| {
+            let c = parse_color(if ck.color.is_empty() { "#00b140" } else { &ck.color });
+            [if ck.enabled { 1.0 } else { 0.0 }, c[0], c[1], c[2], ck.similarity, ck.smoothness, ck.spill]
+        };
+        let chroma = if mt >= 1.0 || prev_idx == cur_idx {
+            to_chroma(&cur_cam.chroma_key)
+        } else {
+            let prev_cam = layout::cam_settings(p, prev_idx);
+            if prev_cam.chroma_key.enabled && cur_cam.chroma_key.enabled {
+                let a = to_chroma(&prev_cam.chroma_key);
+                let b = to_chroma(&cur_cam.chroma_key);
+                std::array::from_fn(|k| if k == 0 { 1.0 } else { a[k] + (b[k] - a[k]) * mt })
+            } else if mt < 0.5 {
+                to_chroma(&prev_cam.chroma_key)
+            } else {
+                to_chroma(&cur_cam.chroma_key)
+            }
         };
         Some(CameraDraw {
             rect: geo.cr,
@@ -302,6 +323,7 @@ pub fn build_scene_in(p: &Project, track: &RenderTrack, i: usize, out: (u32, u32
             border_color: geo.bcol,
             blend2: if other > 0.003 { other.min(1.0) } else { 0.0 },
             color,
+            chroma,
         })
     } else {
         None

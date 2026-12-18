@@ -298,9 +298,13 @@ pub fn show(st: &mut EditorState, ctx: &egui::Context, prefs: &mut crate::prefs:
                 });
                 if ex.format == Format::Mp4 {
                     row(ui, "Codec", None, |ui| {
+                        let codecs = available_video_codecs();
                         let mut o: Vec<(VideoCodec, &str)> = Vec::new();
-                        if available_video_codecs().contains(&VideoCodec::H264) {
+                        if codecs.contains(&VideoCodec::H264) {
                             o.push((VideoCodec::H264, "H.264"));
+                        }
+                        if codecs.contains(&VideoCodec::Hevc) {
+                            o.push((VideoCodec::Hevc, "HEVC"));
                         }
                         o.push((VideoCodec::Av1, "AV1"));
                         if !o.iter().any(|(c, _)| *c == ex.codec) {

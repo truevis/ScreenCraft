@@ -640,6 +640,7 @@ impl McpServer {
                 })
                 .into(),
             anim_ms: args.get("anim_ms").and_then(Value::as_f64).unwrap_or(250.0),
+            loop_anim: "none".into(),
             image: String::new(),
             opacity: args.get("opacity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0),
             corner_radius: args.get("corner_radius").and_then(Value::as_f64).unwrap_or(12.0).max(0.0),

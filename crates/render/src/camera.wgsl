@@ -2,8 +2,8 @@
 // mirror, border and an optional cross-dissolve to the other clip's picture. Output is
 // premultiplied and blended over the composed frame.
 
-struct U { v: array<vec4<f32>, 8> };
-@group(0) @binding(0) var<uniform> u: U;
+struct CamUniform { v: array<vec4<f32>, 9> };
+@group(0) @binding(0) var<uniform> u: CamUniform;
 @group(0) @binding(1) var cy: texture_2d<f32>;
 @group(0) @binding(2) var cu: texture_2d<f32>;
 @group(0) @binding(3) var cv: texture_2d<f32>;
@@ -55,6 +55,11 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let mir = u.v[4].x;
     let s = u.v[4].y;
     let blend2 = u.v[4].z;
+    let chroma_enabled = u.v[7].x;
+    let key_rgb = u.v[7].yzw;
+    let similarity = u.v[8].x;
+    let smoothness = u.v[8].y;
+    let spill = u.v[8].z;
     let centre = rect.xy + rect.zw * 0.5;
     let d = sd_round_rect(p - centre, rect.zw * 0.5, rad);
 
@@ -62,13 +67,17 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // drop shadow
     if (shadow > 0.01) {
         let ds = sd_round_rect(p - centre - vec2<f32>(0.0, 8.0 * s), rect.zw * 0.5, rad);
-        let sa = (1.0 - smoothstep(-28.0 * s, 28.0 * s, ds)) * 0.9 * shadow * (1.0 - clamp(0.5 - d, 0.0, 1.0));
-        out = vec4<f32>(0.0, 0.0, 0.0, sa);
+        var shadow_a = (1.0 - smoothstep(-28.0 * s, 28.0 * s, ds)) * 0.9 * shadow * (1.0 - clamp(0.5 - d, 0.0, 1.0));
+        if (chroma_enabled > 0.5) {
+            shadow_a = 0.0;
+        }
+        out = vec4<f32>(0.0, 0.0, 0.0, shadow_a);
     }
     let mask = clamp(0.5 - d, 0.0, 1.0);
     if (mask > 0.0) {
         // black under the picture, then the picture (mirrored through zero width when flipping)
         var col = vec3<f32>(0.0);
+        var key_alpha = 1.0;
         let m = select(-0.02, 0.02, mir >= 0.0);
         let msc = select(mir, m, abs(mir) < 0.02);
         let lx = (p.x - centre.x) / msc;
@@ -114,8 +123,28 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 col *= 1.0 - vignette * 0.65 * r2;
             }
             col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (chroma_enabled > 0.5) {
+                let cb = -0.1146 * col.r - 0.3854 * col.g + 0.5 * col.b;
+                let cr = 0.5 * col.r - 0.4542 * col.g - 0.0458 * col.b;
+                let key_cb = -0.1146 * key_rgb.r - 0.3854 * key_rgb.g + 0.5 * key_rgb.b;
+                let key_cr = 0.5 * key_rgb.r - 0.4542 * key_rgb.g - 0.0458 * key_rgb.b;
+                let dist = length(vec2<f32>(cb, cr) - vec2<f32>(key_cb, key_cr));
+                key_alpha = smoothstep(similarity, similarity + max(smoothness, 0.001), dist);
+                if (key_rgb.g >= key_rgb.r && key_rgb.g >= key_rgb.b) {
+                    let max_rb = max(col.r, col.b);
+                    if (col.g > max_rb) {
+                        col.g = mix(col.g, max_rb, spill);
+                    }
+                } else if (key_rgb.b >= key_rgb.r && key_rgb.b >= key_rgb.g) {
+                    let max_rg = max(col.r, col.g);
+                    if (col.b > max_rg) {
+                        col.b = mix(col.b, max_rg, spill);
+                    }
+                }
+            }
         }
-        out = vec4<f32>(col * mask + out.rgb * (1.0 - mask), mask + out.a * (1.0 - mask));
+        let pm = mask * key_alpha;
+        out = vec4<f32>(col * pm + out.rgb * (1.0 - pm), pm + out.a * (1.0 - pm));
     }
     // border
     if (border > 0.01) {

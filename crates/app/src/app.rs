@@ -136,8 +136,10 @@ impl App {
                             ed.save_now();
                         }
                     } else if ed.project.scene.zooms.is_empty() {
-                        ed.auto_zoom();
-                        ed.save_now();
+                        if self.prefs.auto_zoom != crate::prefs::AutoZoomLevel::Off {
+                            ed.auto_zoom_with_level(self.prefs.auto_zoom);
+                            ed.save_now();
+                        }
                     }
                 }
                 self.next_editor += 1;

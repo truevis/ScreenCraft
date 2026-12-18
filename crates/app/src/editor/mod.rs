@@ -913,8 +913,20 @@ impl EditorState {
     // ---- operations -------------------------------------------------------------------
 
     pub fn auto_zoom(&mut self) {
+        self.auto_zoom_with_zoom(self.project.config.animations.default_zoom);
+    }
+
+    pub fn auto_zoom_with_level(&mut self, level: crate::prefs::AutoZoomLevel) {
+        match level {
+            crate::prefs::AutoZoomLevel::Off => {}
+            crate::prefs::AutoZoomLevel::Mild => self.auto_zoom_with_zoom(1.25),
+            crate::prefs::AutoZoomLevel::Normal => self.auto_zoom(),
+        }
+    }
+
+    fn auto_zoom_with_zoom(&mut self, zoom: f64) {
         let opts = screencraft_core::zoom::AutoZoomOptions::for_ease(
-            self.project.config.animations.default_zoom,
+            zoom,
             self.project.config.animations.ease_in_ms,
         );
         let mut regions = screencraft_core::zoom::generate(&self.input, self.project.media.duration_ms, &opts);
